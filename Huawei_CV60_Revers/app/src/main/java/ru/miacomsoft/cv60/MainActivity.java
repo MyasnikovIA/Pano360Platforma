@@ -11,6 +11,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.hardware.usb.UsbDevice;
@@ -44,6 +45,7 @@ import ru.miacomsoft.cv60.camera.CameraDevices;
 import ru.miacomsoft.cv60.scrcpy.AgentPreferences;
 import ru.miacomsoft.cv60.scrcpy.AgentService;
 import ru.miacomsoft.cv60.ui.AspectRatioSurfaceView;
+import ru.miacomsoft.cv60.ui.OrientationSupport;
 import ru.miacomsoft.cv60.util.NetworkUtils;
 
 /**
@@ -149,6 +151,7 @@ public final class MainActivity extends Activity
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setImmersive();
+        OrientationSupport.apply(this);
 
         usbManager = (UsbManager) getSystemService(USB_SERVICE);
         runtime = CameraRuntime.get(this);
@@ -185,6 +188,16 @@ public final class MainActivity extends Activity
             runtime.detachPreview();
         }
         super.onStop();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        setImmersive();
+        if (previewView != null) {
+            previewView.requestLayout();
+        }
+        refreshUi();
     }
 
     @Override

@@ -27,6 +27,7 @@ import java.net.Socket;
 
 import ru.miacomsoft.cv60.scrcpy.AgentPreferences;
 import ru.miacomsoft.cv60.scrcpy.AgentService;
+import ru.miacomsoft.cv60.ui.OrientationSupport;
 
 /**
  * Simple programmatic settings screen.  Settings are read by the camera
@@ -64,6 +65,7 @@ public final class SettingsActivity extends android.app.Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        OrientationSupport.apply(this);
         setTitle("Настройки CV60");
         AppSettings settings = AppSettings.load(this);
         pendingStorageMode = settings.storageMode;
