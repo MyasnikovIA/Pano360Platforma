@@ -17,7 +17,7 @@ import ru.miacomsoft.cv60.usb.UsbCameraTransport;
  * protocol command IDs are the same numbers used in the decompiled app; they
  * are written as constants here so the code is easy to search.</p>
  */
-public final class Huawei360Camera {
+public final class Huawei360Camera implements CameraDevice {
     private static final String TAG = "CV60-Camera";
 
     private static final int CMD_PREFIX_USB = 0x7A;
@@ -51,6 +51,8 @@ public final class Huawei360Camera {
     private final byte[] frameScratch = new byte[MAX_FRAME_SIZE];
 
     private volatile boolean liveViewRunning;
+    private volatile int liveWidth;
+    private volatile int liveHeight;
 
     public Huawei360Camera(Context context) {
         this.transport = new UsbCameraTransport(context);
@@ -58,6 +60,16 @@ public final class Huawei360Camera {
 
     public boolean isLiveViewRunning() {
         return liveViewRunning;
+    }
+
+    @Override
+    public int getLiveWidth() {
+        return liveWidth;
+    }
+
+    @Override
+    public int getLiveHeight() {
+        return liveHeight;
     }
 
     public void open(UsbDevice device) throws CameraException {
@@ -226,6 +238,8 @@ public final class Huawei360Camera {
                 int status = statusByte();
                 if (status == 0) {
                     liveViewRunning = true;
+                    liveWidth = CameraResolution.liveWidth(resolutionSetting);
+                    liveHeight = CameraResolution.liveHeight(resolutionSetting);
                     Log.i(TAG, "Live view started: " + CameraResolution.liveDimensions(resolutionSetting));
                     return;
                 }

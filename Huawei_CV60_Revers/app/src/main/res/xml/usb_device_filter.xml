@@ -3,4 +3,15 @@
     <usb-device
         vendor-id="4817"
         product-id="4251" />
+    <!-- VIA VPai "Vpai gadget" TCP2USB (WebSocket over USB). -->
+    <usb-device
+        vendor-id="1317"
+        product-id="42144" />
+    <!-- Other VIA VPai USB modes known from the decompiled VPai app. -->
+    <usb-device
+        vendor-id="1317"
+        product-id="42145" />
+    <usb-device
+        vendor-id="1037"
+        product-id="12298" />
 </resources>

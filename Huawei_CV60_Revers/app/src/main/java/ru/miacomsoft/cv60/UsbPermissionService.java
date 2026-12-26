@@ -38,9 +38,19 @@ public final class UsbPermissionService extends AccessibilityService {
         if (root.findAccessibilityNodeInfosByText("CV60 Java Camera").isEmpty()) {
             return;
         }
-        if (!root.findAccessibilityNodeInfosByText("HA CAM").isEmpty()
-                || !root.findAccessibilityNodeInfosByText("USB").isEmpty()) {
-            // System USB-permission dialog for HA CAM.
+        boolean usbDialog = !root.findAccessibilityNodeInfosByText("HA CAM").isEmpty()
+                || !root.findAccessibilityNodeInfosByText("USB").isEmpty()
+                || !root.findAccessibilityNodeInfosByText("Vpai gadget").isEmpty();
+        if (!usbDialog && "com.android.systemui".equals(String.valueOf(
+                root.getPackageName()))
+                && !root.findAccessibilityNodeInfosByText("OK").isEmpty()) {
+            // Android TV renders the USB-permission dialog as a SystemUI bottom
+            // sheet titled "Allow <app> to access <USB device>?".  The USB
+            // product name is not predictable (e.g. "Vpai gadget").
+            usbDialog = true;
+        }
+        if (usbDialog) {
+            // System USB-permission dialog for this app.
             clickButtonByText(root, "OK");
             clickButtonByText(root, "Allow");
             clickButtonByText(root, "Разрешить");

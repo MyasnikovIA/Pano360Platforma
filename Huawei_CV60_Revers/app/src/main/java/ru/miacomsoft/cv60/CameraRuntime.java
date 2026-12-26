@@ -107,6 +107,11 @@ public final class CameraRuntime {
         return session;
     }
 
+    public UsbDevice getSessionDevice() {
+        CameraSession current = session;
+        return current == null ? null : current.getDevice();
+    }
+
     public void setListener(CameraListener listener) {
         if (this.listener == listener) {
             return;

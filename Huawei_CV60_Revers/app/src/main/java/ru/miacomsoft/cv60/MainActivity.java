@@ -40,10 +40,10 @@ import java.io.File;
 import ru.miacomsoft.cv60.camera.CameraListener;
 import ru.miacomsoft.cv60.camera.CameraResolution;
 import ru.miacomsoft.cv60.camera.CameraSession;
+import ru.miacomsoft.cv60.camera.CameraDevices;
 import ru.miacomsoft.cv60.scrcpy.AgentPreferences;
 import ru.miacomsoft.cv60.scrcpy.AgentService;
 import ru.miacomsoft.cv60.ui.AspectRatioSurfaceView;
-import ru.miacomsoft.cv60.usb.UsbCameraTransport;
 import ru.miacomsoft.cv60.util.NetworkUtils;
 
 /**
@@ -403,9 +403,7 @@ public final class MainActivity extends Activity
                     UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     || intent.getBooleanExtra("permission", false);
             UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-            if (device != null
-                    && device.getVendorId() == UsbCameraTransport.VENDOR_ID
-                    && device.getProductId() == UsbCameraTransport.PRODUCT_ID) {
+            if (device != null && CameraDevices.isSupported(device)) {
                 cameraDevice = device;
             }
             boolean hasPermission = cameraDevice != null
@@ -444,7 +442,7 @@ public final class MainActivity extends Activity
         if (usbManager == null) {
             return;
         }
-        UsbDevice device = UsbCameraTransport.findCamera(usbManager);
+        UsbDevice device = CameraDevices.findCamera(usbManager);
         if (device == null) {
             cameraDevice = null;
             usbPermissionGranted = false;
@@ -506,6 +504,16 @@ public final class MainActivity extends Activity
             return;
         }
         if (runtime != null && runtime.isStopping()) {
+            return;
+        }
+        UsbDevice activeDevice = runtime == null ? null : runtime.getSessionDevice();
+        if (runtime != null && runtime.isSessionRunning() && cameraDevice != null
+                && activeDevice != null
+                && !CameraDevices.isSame(activeDevice, cameraDevice)) {
+            // A different camera was plugged in while the old session was
+            // still alive.  Stop it; onSessionStopped() will start the new one.
+            lastMessage = "Переключение камеры...";
+            stopCameraSession();
             return;
         }
         if (runtime != null && runtime.isSessionRunning()) {
@@ -916,10 +924,25 @@ public final class MainActivity extends Activity
         if (destroyed) {
             return;
         }
-        wantCamera = false;
+        UsbDevice failedDevice = runtime == null ? null : runtime.getSessionDevice();
+        UsbDevice replacement = CameraDevices.findCamera(usbManager);
+        boolean replacementAvailable = replacement != null
+                && (failedDevice == null
+                || !CameraDevices.isSame(failedDevice, replacement));
+        if (replacementAvailable) {
+            // The old camera failed/was unplugged while a different camera is
+            // already attached.  Keep automatic startup enabled and request
+            // permission for the replacement camera.
+            wantCamera = true;
+            refreshUsbDevice(true, false);
+        } else {
+            wantCamera = false;
+        }
         photoInFlight = false;
         liveViewActive = false;
-        lastMessage = "Ошибка: " + message;
+        lastMessage = replacementAvailable
+                ? "Камера заменена, ожидание подключения..."
+                : "Ошибка: " + message;
         recordButton.setText("ЗАПИСЬ");
         tourButton.setText("ТУР");
         Toast.makeText(this, lastMessage, Toast.LENGTH_LONG).show();
@@ -939,6 +962,17 @@ public final class MainActivity extends Activity
         liveHeight = height;
         serverPort = port;
         mediaDirectory = directory;
+        if (liveSpinner != null) {
+            int closest = CameraResolution.closestLiveSetting(width, height);
+            for (int i = 0; i < LIVE_SETTINGS.length; i++) {
+                if (LIVE_SETTINGS[i] == closest) {
+                    if (liveSpinner.getSelectedItemPosition() != i) {
+                        liveSpinner.setSelection(i);
+                    }
+                    break;
+                }
+            }
+        }
         lastMessage = "Live-view запущен";
         refreshUi();
     }

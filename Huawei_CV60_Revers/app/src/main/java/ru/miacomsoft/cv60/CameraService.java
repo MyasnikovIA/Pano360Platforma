@@ -15,10 +15,12 @@ import android.content.pm.ServiceInfo;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 
-import ru.miacomsoft.cv60.usb.UsbCameraTransport;
+import ru.miacomsoft.cv60.camera.CameraDevices;
 
 /**
  * Foreground keeper for the camera session.  The actual session is owned by
@@ -33,9 +35,12 @@ public final class CameraService extends Service {
     private static final int NOTIFICATION_ID = 6001;
 
     private UsbManager usbManager;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable retryEnsure = this::ensureCamera;
     private BroadcastReceiver usbReceiver;
     private boolean receiverRegistered;
     private boolean permissionActivityRequested;
+    private boolean awaitingStart;
     private PowerManager.WakeLock wakeLock;
 
     @Override
@@ -63,35 +68,63 @@ public final class CameraService extends Service {
             return START_NOT_STICKY;
         }
         startForegroundCompat(buildNotification("Запуск камеры"));
+        awaitingStart = true;
         ensureCamera();
         return START_STICKY;
     }
 
     private void ensureCamera() {
         CameraRuntime runtime = CameraRuntime.get(this);
+        UsbDevice device = usbManager == null ? null : CameraDevices.findCamera(usbManager);
+        if (device == null) {
+            if (runtime.isSessionRunning()) {
+                runtime.stop(false);
+            }
+            awaitingStart = false;
+            updateNotification("Камера не найдена");
+            return;
+        }
         if (runtime.isSessionRunning()) {
+            UsbDevice active = runtime.getSessionDevice();
+            if (active != null && !CameraDevices.isSame(active, device)) {
+                updateNotification("Переключение камеры...");
+                awaitingStart = true;
+                runtime.stop(false);
+                scheduleEnsure(300L);
+                return;
+            }
+            awaitingStart = false;
             permissionActivityRequested = false;
             updateNotification("Камера работает");
             return;
         }
         if (runtime.isStopping()) {
             updateNotification("Остановка камеры...");
-            return;
-        }
-        UsbDevice device = usbManager == null ? null : UsbCameraTransport.findCamera(usbManager);
-        if (device == null) {
-            updateNotification("Камера не найдена");
+            if (awaitingStart) {
+                scheduleEnsure(300L);
+            }
             return;
         }
         if (!usbManager.hasPermission(device)) {
+            awaitingStart = true;
             updateNotification("Ожидание USB-разрешения");
             launchPermissionActivity();
             return;
         }
         permissionActivityRequested = false;
-        runtime.startSession(device, CameraRuntime.DEFAULT_LIVE_SETTING,
+        awaitingStart = false;
+        boolean started = runtime.startSession(device, CameraRuntime.DEFAULT_LIVE_SETTING,
                 null, null, false);
+        if (!started) {
+            awaitingStart = true;
+            scheduleEnsure(300L);
+        }
         updateNotification("Камера работает");
+    }
+
+    private void scheduleEnsure(long delayMs) {
+        handler.removeCallbacks(retryEnsure);
+        handler.postDelayed(retryEnsure, delayMs);
     }
 
     private void launchPermissionActivity() {
@@ -186,9 +219,20 @@ public final class CameraService extends Service {
                 }
                 if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
                     permissionActivityRequested = false;
+                    awaitingStart = true;
+                    handler.postDelayed(retryEnsure, 200L);
                     ensureCamera();
                 } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction())) {
+                    UsbDevice detached = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                    CameraRuntime runtime = CameraRuntime.get(CameraService.this);
+                    UsbDevice active = runtime.getSessionDevice();
+                    if (active != null && (detached == null
+                            || CameraDevices.isSame(active, detached))) {
+                        awaitingStart = true;
+                        runtime.stop(false);
+                    }
                     updateNotification("Камера отключена");
+                    handler.postDelayed(retryEnsure, 300L);
                 }
             }
         };
@@ -201,6 +245,7 @@ public final class CameraService extends Service {
 
     @Override
     public void onDestroy() {
+        handler.removeCallbacks(retryEnsure);
         if (receiverRegistered && usbReceiver != null) {
             try {
                 unregisterReceiver(usbReceiver);

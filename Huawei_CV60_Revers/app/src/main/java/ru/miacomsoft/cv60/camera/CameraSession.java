@@ -1,6 +1,7 @@
 package ru.miacomsoft.cv60.camera;
 
 import android.content.Context;
+import android.graphics.BitmapFactory;
 import android.hardware.usb.UsbDevice;
 import android.os.Handler;
 import android.os.Looper;
@@ -30,6 +31,7 @@ import ru.miacomsoft.cv60.storage.StorageConfig;
 import ru.miacomsoft.cv60.streaming.HttpH264Server;
 import ru.miacomsoft.cv60.tour.TourManager;
 import ru.miacomsoft.cv60.util.NetworkUtils;
+import ru.miacomsoft.cv60.camera.vpai.VpaiCamera;
 
 /**
  * Owns the camera worker thread, the H.264 preview decoder, the HTTP stream
@@ -177,11 +179,24 @@ public final class CameraSession {
         return repository.getMediaDirectory();
     }
 
+    public UsbDevice getDevice() {
+        return device;
+    }
+
     private void runWorker() {
         WorkerState state = new WorkerState();
         boolean liveStartedLocal = false;
         try {
-            state.camera = new Huawei360Camera(context);
+            CameraDevices.Kind cameraKind = CameraDevices.kindOf(device);
+            if (cameraKind == CameraDevices.Kind.VPAI_WS) {
+                state.camera = new VpaiCamera(context);
+            } else {
+                state.camera = new Huawei360Camera(context);
+            }
+            int effectiveLiveSetting = CameraResolutionMemory.adaptLiveSetting(
+                    cameraKind, liveResolutionSetting);
+            liveWidth = CameraResolution.liveWidth(effectiveLiveSetting);
+            liveHeight = CameraResolution.liveHeight(effectiveLiveSetting);
             notifyMessage("Открытие USB-камеры...");
             state.camera.open(device);
             try {
@@ -229,11 +244,14 @@ public final class CameraSession {
                 state.decoder = new H264Decoder(previewSurface);
             }
             notifyMessage("Запуск live-view " + CameraResolution.liveDimensions(
-                    liveResolutionSetting) + "...");
-            state.camera.startLiveView(liveResolutionSetting);
+                    effectiveLiveSetting) + "...");
+            state.camera.startLiveView(effectiveLiveSetting);
             liveViewStarted = true;
             liveStartedLocal = true;
             state.liveStarted = true;
+            liveWidth = state.camera.getLiveWidth();
+            liveHeight = state.camera.getLiveHeight();
+            CameraResolutionMemory.remember(cameraKind, liveWidth, liveHeight);
             notifyLiveViewStarted(liveWidth, liveHeight, serverPort, repository.getMediaDirectory());
             if (settings.remoteClientEnabled) {
                 RemoteLink link = new RemoteLink(context, settings,
@@ -434,6 +452,11 @@ public final class CameraSession {
             notifyMessage("Ошибка съёмки: " + e.getMessage());
             return;
         }
+        if (tempFile.length() <= 0) {
+            deleteQuietly(tempFile);
+            notifyMessage("Камера не вернула данные снимка");
+            return;
+        }
         File finalFile = repository.newPhotoFile();
         if (!tempFile.renameTo(finalFile)) {
             try {
@@ -445,11 +468,24 @@ public final class CameraSession {
                 return;
             }
         }
+        int metadataWidth = CameraResolution.photoWidth(photoResolution);
+        int metadataHeight = CameraResolution.photoHeight(photoResolution);
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(finalFile.getAbsolutePath(), bounds);
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                metadataWidth = bounds.outWidth;
+                metadataHeight = bounds.outHeight;
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Photo dimensions could not be decoded", e);
+        }
         try {
             JSONObject metadata = PanoMetadata.buildPhoto(
                     finalFile.getName(),
-                    CameraResolution.photoWidth(photoResolution),
-                    CameraResolution.photoHeight(photoResolution),
+                    metadataWidth,
+                    metadataHeight,
                     pose,
                     settings);
             MetadataStore.writePhoto(finalFile, MetadataStore.jsonFileFor(finalFile), metadata);
@@ -611,7 +647,7 @@ public final class CameraSession {
     }
 
     private static final class WorkerState {
-        Huawei360Camera camera;
+        CameraDevice camera;
         HttpH264Server server;
         H264Decoder decoder;
         H264Recorder recorder;

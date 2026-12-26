@@ -102,4 +102,29 @@ public final class CameraResolution {
                 return 640;
         }
     }
+
+    /**
+     * Returns the HUAWEI-style live setting whose dimensions are closest to
+     * the supplied actual camera dimensions.  CameraSession uses this when a
+     * different camera type is plugged in, so the new stream starts with the
+     * nearest available parameters to the previous camera.
+     */
+    public static int closestLiveSetting(int width, int height) {
+        if (width <= 0 || height <= 0) {
+            return LIVE_1920x960;
+        }
+        int[] settings = {LIVE_1280x640, LIVE_1920x960, LIVE_3840x1920};
+        int best = settings[0];
+        long bestScore = Long.MAX_VALUE;
+        for (int setting : settings) {
+            long dw = Math.abs((long) liveWidth(setting) - width);
+            long dh = Math.abs((long) liveHeight(setting) - height);
+            long score = dw + dh;
+            if (score < bestScore) {
+                bestScore = score;
+                best = setting;
+            }
+        }
+        return best;
+    }
 }
