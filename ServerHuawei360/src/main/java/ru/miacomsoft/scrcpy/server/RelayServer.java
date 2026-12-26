@@ -9,10 +9,17 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Relay-сервер: единый TCP-порт для control и data-каналов.
@@ -21,6 +28,18 @@ public final class RelayServer {
 
     private final ServerConfig config;
     private final DeviceRegistry registry = new DeviceRegistry();
+    private final Map<String, PendingWebTunnel> webTunnelWaiters = new ConcurrentHashMap<>();
+
+    private static final class PendingWebTunnel {
+        final String device;
+        final int targetPort;
+        final CompletableFuture<Socket> dataSocket = new CompletableFuture<>();
+
+        PendingWebTunnel(String device, int targetPort) {
+            this.device = device;
+            this.targetPort = targetPort;
+        }
+    }
 
     private volatile ServerSocket serverSocket;
     private volatile boolean running = false;
@@ -47,6 +66,90 @@ public final class RelayServer {
 
     public void log(String message) {
         System.out.println("[" + java.time.LocalTime.now() + "] [relay] " + message);
+    }
+
+    // ==================================================================
+    // Web reverse-proxy tunnels
+    // ==================================================================
+
+    public boolean isAndroidRegistered(String device) {
+        return registry.findAndroid(device) != null;
+    }
+
+    /**
+     * Verifies a web URL credential against the Scrcpy agent registration.
+     * The client may send the literal device password, its SHA-256 in hex
+     * (the desktop client's saved form), or AuthUtil's Base64 SHA-256.
+     */
+    public boolean verifyAndroidPassword(String device, String presented) {
+        RegisteredAndroid android = registry.findAndroid(device);
+        if (android == null || presented == null) {
+            return false;
+        }
+        String stored = android.passHash();
+        if (stored == null || stored.isEmpty()) {
+            return false;
+        }
+        if (presented.matches("[0-9a-fA-F]{64}")) {
+            try {
+                byte[] hash = new byte[32];
+                for (int i = 0; i < 32; i++) {
+                    hash[i] = (byte) Integer.parseInt(
+                            presented.substring(i * 2, i * 2 + 2), 16);
+                }
+                return AuthUtil.safeEquals(Base64.getEncoder().encodeToString(hash), stored);
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+        }
+        if (presented.length() == 44 && AuthUtil.safeEquals(presented, stored)) {
+            return true;
+        }
+        return AuthUtil.verify(presented, stored);
+    }
+
+    public Socket openWebTunnel(String device, int targetPort) throws IOException {
+        if (targetPort < 1 || targetPort > 65535) {
+            throw new IOException("invalid web port");
+        }
+        RegisteredAndroid android = registry.findAndroid(device);
+        if (android == null) {
+            throw new IOException("device not registered");
+        }
+        String tunnelId = UUID.randomUUID().toString().replace("-", "");
+        PendingWebTunnel pending = new PendingWebTunnel(device, targetPort);
+        webTunnelWaiters.put(tunnelId, pending);
+        boolean sent = android.control().send(
+                MessageUtil.webTunnelRequest(tunnelId, targetPort));
+        if (!sent) {
+            webTunnelWaiters.remove(tunnelId, pending);
+            throw new IOException("cannot ask Android to open web tunnel");
+        }
+        try {
+            return pending.dataSocket.get(15, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            webTunnelWaiters.remove(tunnelId, pending);
+            throw new IOException("web tunnel timeout");
+        } catch (ExecutionException e) {
+            webTunnelWaiters.remove(tunnelId, pending);
+            String reason = e.getCause() == null ? "failed" : e.getCause().getMessage();
+            throw new IOException("web tunnel failed: " + reason);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            webTunnelWaiters.remove(tunnelId, pending);
+            throw new IOException("web tunnel interrupted");
+        }
+    }
+
+    public void failWebTunnel(String tunnel, String reason) {
+        if (tunnel == null || tunnel.isEmpty()) {
+            return;
+        }
+        PendingWebTunnel pending = webTunnelWaiters.remove(tunnel);
+        if (pending != null) {
+            pending.dataSocket.completeExceptionally(
+                    new IOException(reason == null ? "web tunnel failed" : reason));
+        }
     }
 
     // ==================================================================
@@ -97,6 +200,11 @@ public final class RelayServer {
         for (RegisteredAndroid a : registry.allAndroids()) {
             registry.removeAndroid(a, "server_shutdown");
         }
+        for (PendingWebTunnel pending : webTunnelWaiters.values()) {
+            pending.dataSocket.completeExceptionally(
+                    new IOException("relay shutting down"));
+        }
+        webTunnelWaiters.clear();
 
         if (scheduler != null) scheduler.shutdownNow();
         if (bridgePool != null) bridgePool.shutdownNow();
@@ -146,6 +254,8 @@ public final class RelayServer {
 
             if (MessageUtil.T_OPEN_CHANNEL.equals(type)) {
                 handleDataChannel(sock, first);
+            } else if (MessageUtil.T_WEB_TUNNEL_OPEN.equals(type)) {
+                handleWebTunnelOpen(sock, first);
             } else if (MessageUtil.T_REGISTER_ANDROID.equals(type) || MessageUtil.T_REGISTER_WIN.equals(type)) {
                 ControlConnection cc = new ControlConnection(sock);
                 ControlSession session = new ControlSession(this, cc, first);
@@ -243,6 +353,24 @@ public final class RelayServer {
             // Пара сложилась — запускаем прозрачный мост
             bridgePool.submit(() -> new ChannelBridge(slot).run());
             serverLogChannel(session, channel, side, "PAIRED");
+        }
+    }
+
+    private void handleWebTunnelOpen(Socket sock, JSONObject msg) {
+        String tunnel = MessageUtil.optString(msg, "tunnel", "");
+        String device = MessageUtil.optString(msg, "device", "");
+        PendingWebTunnel pending = tunnel.isEmpty()
+                ? null : webTunnelWaiters.remove(tunnel);
+        if (pending == null
+                || (!device.isEmpty() && !device.equals(pending.device))) {
+            log("web tunnel rejected: tunnel=" + tunnel + " device=" + device);
+            closeSilently(sock);
+            return;
+        }
+        if (!pending.dataSocket.complete(sock)) {
+            closeSilently(sock);
+        } else {
+            log("web tunnel paired: " + device + " -> 127.0.0.1:" + pending.targetPort);
         }
     }
 

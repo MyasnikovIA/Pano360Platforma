@@ -304,6 +304,7 @@ public final class CameraServer {
     private final int streamPort;
     private final Map<String, DeviceState> devices = new ConcurrentHashMap<>();
     private final Map<String, ClientSession> clientSessions = new ConcurrentHashMap<>();
+    private final WebProxy webProxy = new WebProxy();
     private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "cv60-server");
         t.setDaemon(true);
@@ -325,6 +326,10 @@ public final class CameraServer {
         this.streamPort = streamPort;
         //noinspection ResultOfMethodCallIgnored
         this.uploadsDir.mkdirs();
+    }
+
+    public void setRelayServer(ru.miacomsoft.scrcpy.server.RelayServer relay) {
+        webProxy.setRelayServer(relay);
     }
 
     public int getHttpPort() {
@@ -617,6 +622,10 @@ public final class CameraServer {
             }
             if (path.startsWith("/live/")) {
                 handleLiveApi(exchange, path, method);
+                return;
+            }
+            if (path.startsWith("/web/")) {
+                webProxy.handle(exchange);
                 return;
             }
             if ("/".equals(path) || "/status".equals(path)) {

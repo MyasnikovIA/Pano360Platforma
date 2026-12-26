@@ -17,6 +17,8 @@ public final class MessageUtil {
     public static final String T_REGISTER_ANDROID = "register_android"; // {name, pass, role:"android"}
     public static final String T_CONN_REQUEST_ACK = "conn_request_ack"; // {session, allow:true|false}
     public static final String T_HEARTBEAT = "heartbeat";               // android liveness
+    public static final String T_WEB_TUNNEL_OPEN = "web_tunnel_open";   // Android -> relay data tunnel
+    public static final String T_WEB_TUNNEL_ERROR = "web_tunnel_error"; // Android -> relay/control
 
     // ---------------- Windows -> сервер ----------------
     public static final String T_REGISTER_WIN   = "register_win";      // {name, pass, role:"win"}
@@ -41,6 +43,7 @@ public final class MessageUtil {
     public static final String T_CHANNEL_OK        = "channel_ok";        // {session, channel}
     public static final String T_CHANNEL_ERR       = "channel_err";       // {reason}
     public static final String T_DISCONNECTED      = "disconnected";      // {reason}
+    public static final String T_WEB_TUNNEL_REQUEST = "web_tunnel_request"; // server -> Android
 
     // ---------------- общие ошибки ----------------
     public static final String T_ERROR = "error"; // {reason}
@@ -147,6 +150,22 @@ public final class MessageUtil {
         o.put("type", T_SESSION_CLOSED);
         o.put("session", session);
         o.put("reason", reason == null ? "" : reason);
+        return o;
+    }
+
+    public static JSONObject webTunnelRequest(String tunnel, int port) {
+        JSONObject o = new JSONObject();
+        o.put("type", T_WEB_TUNNEL_REQUEST);
+        o.put("tunnel", tunnel == null ? "" : tunnel);
+        o.put("port", port);
+        return o;
+    }
+
+    public static JSONObject webTunnelError(String tunnel, String reason) {
+        JSONObject o = new JSONObject();
+        o.put("type", T_WEB_TUNNEL_ERROR);
+        o.put("tunnel", tunnel == null ? "" : tunnel);
+        o.put("reason", reason == null ? "error" : reason);
         return o;
     }
 

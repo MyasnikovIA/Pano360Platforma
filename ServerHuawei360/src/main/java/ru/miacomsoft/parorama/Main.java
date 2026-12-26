@@ -62,6 +62,7 @@ public final class Main {
             System.exit(1);
             return;
         }
+        server.setRelayServer(relay);
         AtomicBoolean stopping = new AtomicBoolean(false);
         Runnable shutdown = () -> {
             if (stopping.compareAndSet(false, true)) {

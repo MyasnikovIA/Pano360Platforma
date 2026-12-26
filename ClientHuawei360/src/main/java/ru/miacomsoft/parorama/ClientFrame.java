@@ -195,13 +195,14 @@ public final class ClientFrame extends JFrame {
         vlcLinksArea.setLineWrap(false);
         vlcLinksArea.setText("Подключитесь к устройству — готовые ссылки появятся здесь автоматически.");
         JPanel vlcPanel = new JPanel(new BorderLayout(4, 4));
-        vlcPanel.add(new JLabel("Готовые адреса для VLC/браузера. "
-                + "Хост и пароль можно изменить в «Хост/пароль…»."), BorderLayout.NORTH);
+        vlcPanel.add(new JLabel("Готовые адреса VLC/веб. "
+                + "Хост, пароль и порт веб-сервера — в «Хост/пароль/порт…»."),
+                BorderLayout.NORTH);
         vlcPanel.add(new JScrollPane(vlcLinksArea), BorderLayout.CENTER);
         JPanel vlcButtons = new JPanel(new GridLayout(1, 3, 4, 4));
         JButton copyVlcLinks = new JButton("Копировать всё");
         copyVlcLinks.addActionListener(e -> copyVlcLinks());
-        JButton configureVlcLinks = new JButton("Хост/пароль…");
+        JButton configureVlcLinks = new JButton("Хост/пароль/порт…");
         configureVlcLinks.addActionListener(e -> showVlcLinksDialog());
         JButton refreshVlcLinks = new JButton("Обновить");
         refreshVlcLinks.addActionListener(e -> refreshVlcLinksTab());
@@ -470,7 +471,7 @@ public final class ClientFrame extends JFrame {
           JMenuItem disconnect = new JMenuItem("Отключиться");
           disconnect.addActionListener(a -> disconnectCurrent());
           JMenuItem connectionLinks = new JMenuItem(
-                  "Ссылки для подключения (VLC / MJPEG / JPEG)...");
+                  "Ссылки для подключения (VLC / MJPEG / JPEG / WEB)...");
           connectionLinks.addActionListener(a -> showVlcLinksDialog());
         JMenuItem change = new JMenuItem("Сменить пароль...");
         change.addActionListener(a -> changeDevicePassword(item));
@@ -898,6 +899,21 @@ public final class ClientFrame extends JFrame {
         return known;
     }
 
+    private int preferredWebPort() {
+        DeviceItem item = findDevice(currentDevice);
+        if (item != null) {
+            int port = item.telemetry.optInt("localServerPort", 0);
+            if (port > 0 && port <= 65535) {
+                return port;
+            }
+            port = item.telemetry.optInt("port", 0);
+            if (port > 0 && port <= 65535) {
+                return port;
+            }
+        }
+        return 8080;
+    }
+
     private static final class LinkEntry {
         final String label;
         final String url;
@@ -910,6 +926,11 @@ public final class ClientFrame extends JFrame {
 
     private List<LinkEntry> connectionLinks(String device, String host, int port,
                                             String password) {
+        return connectionLinks(device, host, port, password, preferredWebPort());
+    }
+
+    private List<LinkEntry> connectionLinks(String device, String host, int port,
+                                            String password, int webPort) {
         List<LinkEntry> result = new ArrayList<>();
         String userInfo = encodePath(device) + ":" + encodePath(password);
         String path = "/live/" + encodePath(device);
@@ -930,15 +951,25 @@ public final class ClientFrame extends JFrame {
                 withoutUser + "/stream.flv?audio=0&auth=" + auth));
         result.add(new LinkEntry("JPEG-кадр (BASE64)",
                 withoutUser + "/snapshot.jpg?auth=" + auth));
+        String webPath = "/web/" + encodePath(device) + "/" + webPort + "/";
+        result.add(new LinkEntry("Веб-интерфейс Android",
+                "http://" + userInfo + "@" + host + ":" + port + webPath));
+        result.add(new LinkEntry("Веб-интерфейс Android (BASE64)",
+                "http://" + host + ":" + port + webPath + "?auth=" + auth));
         return result;
     }
 
     private String buildVlcLinks(String device, String host, int port, String password) {
+        return buildVlcLinks(device, host, port, password, preferredWebPort());
+    }
+
+    private String buildVlcLinks(String device, String host, int port, String password,
+                                 int webPort) {
         StringBuilder text = new StringBuilder();
         text.append("Устройство: ").append(device).append('\n')
-                .append("Сервер для VLC: http://").append(host).append(':').append(port)
+                .append("Сервер: http://").append(host).append(':').append(port)
                 .append("\n\n");
-        for (LinkEntry entry : connectionLinks(device, host, port, password)) {
+        for (LinkEntry entry : connectionLinks(device, host, port, password, webPort)) {
             text.append(entry.label).append('\n').append(entry.url).append("\n\n");
         }
         return text.toString();
@@ -954,6 +985,12 @@ public final class ClientFrame extends JFrame {
         for (int i = 0; i < Math.min(4, links.size()); i++) {
             LinkEntry entry = links.get(i);
             String line = entry.label + ": " + entry.url;
+            log(line);
+            System.out.println(line);
+        }
+        if (links.size() > 8) {
+            LinkEntry web = links.get(8);
+            String line = web.label + ": " + web.url;
             log(line);
             System.out.println(line);
         }
@@ -1006,6 +1043,7 @@ public final class ClientFrame extends JFrame {
         JTextField hostField = new JTextField(host, 18);
         JTextField portField = new JTextField(String.valueOf(port), 5);
         JTextField passwordField = new JTextField(known, 48);
+        JTextField webPortField = new JTextField(String.valueOf(preferredWebPort()), 5);
         gc.gridx = 0;
         top.add(new JLabel("Хост сервера:"), gc);
         gc.gridx = 1;
@@ -1023,6 +1061,12 @@ public final class ClientFrame extends JFrame {
         top.add(passwordField, gc);
         gc.gridwidth = 1;
 
+        gc.gridy++;
+        gc.gridx = 0;
+        top.add(new JLabel("Порт веб-сервера Android:"), gc);
+        gc.gridx = 1;
+        top.add(webPortField, gc);
+
         JPanel rowsPanel = new JPanel();
         rowsPanel.setLayout(new BoxLayout(rowsPanel, BoxLayout.Y_AXIS));
         JScrollPane rowsScroll = new JScrollPane(rowsPanel);
@@ -1032,6 +1076,15 @@ public final class ClientFrame extends JFrame {
             String h = hostField.getText().trim();
             String p = portField.getText().trim();
             String password = passwordField.getText();
+            int webPort;
+            try {
+                webPort = Integer.parseInt(webPortField.getText().trim());
+            } catch (Exception e) {
+                webPort = preferredWebPort();
+            }
+            if (webPort < 1 || webPort > 65535) {
+                webPort = preferredWebPort();
+            }
             if (!h.contains("://") && h.indexOf(':') > 0
                     && h.indexOf(':') == h.lastIndexOf(':')
                     && !h.startsWith("[")) {
@@ -1061,7 +1114,8 @@ public final class ClientFrame extends JFrame {
             if (h.isEmpty()) {
                 h = "127.0.0.1";
             }
-            List<LinkEntry> links = connectionLinks(currentDevice, h, httpPort, password);
+            List<LinkEntry> links = connectionLinks(currentDevice, h, httpPort, password,
+                    webPort);
             rowsPanel.removeAll();
             for (LinkEntry entry : links) {
                 JPanel row = new JPanel(new BorderLayout(4, 4));
@@ -1085,7 +1139,8 @@ public final class ClientFrame extends JFrame {
             rowsPanel.add(Box.createVerticalStrut(4));
             rowsPanel.revalidate();
             rowsPanel.repaint();
-            vlcLinksArea.setText(buildVlcLinks(currentDevice, h, httpPort, password));
+            vlcLinksArea.setText(buildVlcLinks(currentDevice, h, httpPort, password,
+                    webPort));
             vlcLinksArea.setCaretPosition(0);
         };
         generate.run();

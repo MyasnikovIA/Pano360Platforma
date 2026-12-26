@@ -173,6 +173,9 @@ public final class ControlSession implements Runnable {
         switch (MessageUtil.type(msg)) {
             case MessageUtil.T_CONN_REQUEST_ACK -> handleConnRequestAck(msg);
             case MessageUtil.T_HEARTBEAT -> { }
+            case MessageUtil.T_WEB_TUNNEL_ERROR -> server.failWebTunnel(
+                    MessageUtil.optString(msg, "tunnel", ""),
+                    MessageUtil.optString(msg, "reason", "web_tunnel_error"));
             default -> control.send(MessageUtil.error("unknown_type"));
         }
     }

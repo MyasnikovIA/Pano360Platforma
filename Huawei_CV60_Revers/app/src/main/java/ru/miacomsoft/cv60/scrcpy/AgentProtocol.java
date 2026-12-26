@@ -27,6 +27,8 @@ public final class AgentProtocol {
     public static final String T_CONN_REQUEST_ACK  = "conn_request_ack";   // {session, allow:bool}
     public static final String T_OPEN_CHANNEL      = "open_channel";       // {session, channel, side:"android"}
     public static final String T_HEARTBEAT          = "heartbeat";
+    public static final String T_WEB_TUNNEL_OPEN   = "web_tunnel_open";   // {tunnel, device}
+    public static final String T_WEB_TUNNEL_ERROR  = "web_tunnel_error";  // {tunnel, reason}
 
     // ---------------- сервер → Android ----------------
     public static final String T_REGISTER_OK       = "register_ok";
@@ -37,6 +39,7 @@ public final class AgentProtocol {
     public static final String T_CHANNEL_OK        = "channel_ok";         // {session, channel}
     public static final String T_CHANNEL_ERR       = "channel_err";        // {reason}
     public static final String T_ERROR             = "error";              // {reason}
+    public static final String T_WEB_TUNNEL_REQUEST = "web_tunnel_request"; // {tunnel, port}
 
     // ==================================================================
     // Фабрики (Android → сервер)
@@ -86,6 +89,30 @@ public final class AgentProtocol {
             o.put("type", T_HEARTBEAT);
         } catch (JSONException e) {
             throw new RuntimeException("heartbeat: " + e.getMessage(), e);
+        }
+        return o;
+    }
+
+    public static JSONObject webTunnelOpen(String tunnel, String device) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", T_WEB_TUNNEL_OPEN);
+            o.put("tunnel", tunnel == null ? "" : tunnel);
+            o.put("device", device == null ? "" : device);
+        } catch (JSONException e) {
+            throw new RuntimeException("webTunnelOpen: " + e.getMessage(), e);
+        }
+        return o;
+    }
+
+    public static JSONObject webTunnelError(String tunnel, String reason) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", T_WEB_TUNNEL_ERROR);
+            o.put("tunnel", tunnel == null ? "" : tunnel);
+            o.put("reason", reason == null ? "error" : reason);
+        } catch (JSONException e) {
+            throw new RuntimeException("webTunnelError: " + e.getMessage(), e);
         }
         return o;
     }

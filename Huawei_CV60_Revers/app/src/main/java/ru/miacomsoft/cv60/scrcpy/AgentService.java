@@ -37,6 +37,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -121,6 +123,12 @@ public class AgentService extends Service {
 
     private final Map<String, Set<Socket>> sessionChannels = new ConcurrentHashMap<>();
     private final Map<String, String> pendingRequests = new ConcurrentHashMap<>();
+    private final Set<Socket> webTunnelSockets = ConcurrentHashMap.newKeySet();
+    private final ExecutorService webTunnelPool = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "agent-web-tunnel");
+        t.setDaemon(true);
+        return t;
+    });
 
     private volatile boolean registrationBlocked = false;
     private volatile String registrationErrorReason = null;
@@ -214,6 +222,8 @@ public class AgentService extends Service {
         stopWork("service_destroy");
         sRunning = false;
         channelPool.shutdownNow();
+        webTunnelPool.shutdownNow();
+        closeAllWebTunnels();
         super.onDestroy();
     }
 
@@ -308,6 +318,7 @@ public class AgentService extends Service {
             } finally {
                 closeControlOnly();
                 closeAllSessionChannels();
+                closeAllWebTunnels();
                 pendingRequests.clear();
                 AgentNotifier.cancelAllRequests(this);
             }
@@ -607,6 +618,19 @@ public class AgentService extends Service {
                 }
                 break;
             }
+            case AgentProtocol.T_WEB_TUNNEL_REQUEST: {
+                String tunnel = AgentProtocol.optString(m, "tunnel", "");
+                int port = AgentProtocol.optInt(m, "port", -1);
+                if (tunnel.isEmpty() || port < 1 || port > 65535) {
+                    return;
+                }
+                try {
+                    webTunnelPool.execute(() -> openWebTunnel(tunnel, port));
+                } catch (RejectedExecutionException rex) {
+                    Log.w(TAG, "web tunnel pool overloaded for " + tunnel);
+                }
+                break;
+            }
             case AgentProtocol.T_ERROR: {
                 Log.w(TAG, "server error: " + AgentProtocol.optString(m, "reason", ""));
                 break;
@@ -731,6 +755,68 @@ public class AgentService extends Service {
         t2.start();
     }
 
+    private void openWebTunnel(String tunnel, int targetPort) {
+        Socket target = null;
+        Socket relayData = null;
+        try {
+            target = new Socket();
+            target.connect(new InetSocketAddress("127.0.0.1", targetPort), 5000);
+            target.setTcpNoDelay(true);
+            target.setKeepAlive(true);
+
+            relayData = openSocketToRelay(RELAY_CONNECT_TIMEOUT_MS);
+            relayData.setTcpNoDelay(true);
+            relayData.setKeepAlive(true);
+            String handshake = AgentProtocol.webTunnelOpen(
+                    tunnel, prefs.getDeviceName()).toString() + "\n";
+            relayData.getOutputStream().write(handshake.getBytes(StandardCharsets.UTF_8));
+            relayData.getOutputStream().flush();
+
+            webTunnelSockets.add(relayData);
+            webTunnelSockets.add(target);
+            Log.i(TAG, "web tunnel opened: " + tunnel + " -> 127.0.0.1:" + targetPort);
+            pipeWebTunnel(relayData, target);
+        } catch (Exception e) {
+            Log.w(TAG, "web tunnel failed: " + tunnel + " -> 127.0.0.1:"
+                    + targetPort + ": " + e.getMessage());
+            closeSilently(relayData);
+            closeSilently(target);
+            webTunnelSockets.remove(relayData);
+            webTunnelSockets.remove(target);
+            sendControl(AgentProtocol.webTunnelError(tunnel, e.getMessage()));
+        }
+    }
+
+    private void pipeWebTunnel(Socket relayData, Socket target) {
+        final AtomicInteger done = new AtomicInteger(0);
+        final Runnable finish = () -> {
+            if (done.incrementAndGet() == 2) {
+                closeSilently(relayData);
+                closeSilently(target);
+                webTunnelSockets.remove(relayData);
+                webTunnelSockets.remove(target);
+            }
+        };
+        Thread t1 = new Thread(() -> {
+            try {
+                copy(relayData, target);
+            } finally {
+                finish.run();
+            }
+        }, "web-a2b");
+        Thread t2 = new Thread(() -> {
+            try {
+                copy(target, relayData);
+            } finally {
+                finish.run();
+            }
+        }, "web-b2a");
+        t1.setDaemon(true);
+        t2.setDaemon(true);
+        t1.start();
+        t2.start();
+    }
+
     private void copy(Socket from, Socket to) {
         byte[] buf = new byte[32 * 1024];
         try {
@@ -779,7 +865,15 @@ public class AgentService extends Service {
     private void closeAllSockets() {
         closeControlOnly();
         closeAllSessionChannels();
+        closeAllWebTunnels();
         pendingRequests.clear();
+    }
+
+    private void closeAllWebTunnels() {
+        for (Socket s : webTunnelSockets) {
+            closeSilently(s);
+        }
+        webTunnelSockets.clear();
     }
 
     private void closeAllSessionChannels() {
