@@ -30,4 +30,24 @@ public interface FileBackend {
     String parent(String path);
 
     String join(String dir, String name);
+
+    /** Список дисков/хранилищ (локальные диски или тома Android). */
+    default List<FileEntry> roots() throws IOException {
+        return new java.util.ArrayList<>();
+    }
+
+    /** Найти все APK-файлы на устройстве. */
+    default List<FileEntry> findApks() throws IOException {
+        throw new IOException("Поиск APK не поддерживается");
+    }
+
+    /** Загрузить локальные файлы/каталоги в каталог remoteDir. */
+    default void upload(List<String> localPaths, String remoteDir) throws IOException {
+        throw new IOException("Загрузка не поддерживается");
+    }
+
+    /** Скачать файлы/каталоги remotePaths в локальный каталог localDir. */
+    default void download(List<String> remotePaths, String localDir) throws IOException {
+        throw new IOException("Скачивание не поддерживается");
+    }
 }

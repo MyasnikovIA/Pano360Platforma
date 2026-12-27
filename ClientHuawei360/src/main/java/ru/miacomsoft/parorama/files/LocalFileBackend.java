@@ -1,5 +1,6 @@
 package ru.miacomsoft.parorama.files;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -29,6 +30,20 @@ public class LocalFileBackend implements FileBackend {
     @Override
     public String defaultDir() {
         return System.getProperty("user.home");
+    }
+
+    @Override
+    public List<FileEntry> roots() {
+        List<FileEntry> out = new ArrayList<>();
+        File[] roots = File.listRoots();
+        if (roots != null) {
+            for (File r : roots) {
+                if (r != null) {
+                    out.add(new FileEntry(r.getPath(), r.getAbsolutePath(), true, 0, 0));
+                }
+            }
+        }
+        return out;
     }
 
     @Override

@@ -12,7 +12,9 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -41,6 +43,107 @@ public class AdbFileBackend implements FileBackend {
     @Override
     public String defaultDir() {
         return "/sdcard";
+    }
+
+    @Override
+    public List<FileEntry> roots() throws IOException {
+        List<FileEntry> out = new ArrayList<>();
+        out.add(new FileEntry("Корень", "/", true, 0, 0));
+        out.add(new FileEntry("Внутренняя память", "/sdcard", true, 0, 0));
+        try {
+            Result r = shell("ls -1a " + shq("/storage"), 15000);
+            for (String line : r.output.split("\\R")) {
+                String n = line.trim();
+                if (n.isEmpty() || n.startsWith(".") || n.equals("emulated")
+                        || n.equals("self")) {
+                    continue;
+                }
+                out.add(new FileEntry(n, "/storage/" + n, true, 0, 0));
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    @Override
+    public List<FileEntry> findApks() throws IOException {
+        ensureSerial();
+        List<String> scanRoots = new ArrayList<>();
+        scanRoots.add("/storage/emulated/0/");
+        try {
+            Result storage = shell("ls -1a " + shq("/storage"), 15000);
+            for (String line : storage.output.split("\\R")) {
+                String n = line.trim();
+                if (n.isEmpty() || n.startsWith(".") || n.equals("emulated")
+                        || n.equals("self")) {
+                    continue;
+                }
+                scanRoots.add("/storage/" + n + "/");
+            }
+        } catch (Exception ignored) {
+        }
+        scanRoots.add("/system/app/");
+        scanRoots.add("/system/priv-app/");
+        scanRoots.add("/system_ext/app/");
+        scanRoots.add("/product/app/");
+        scanRoots.add("/vendor/app/");
+        List<String> quoted = new ArrayList<>();
+        for (String root : scanRoots) {
+            quoted.add(shq(root));
+        }
+        String command = "find " + String.join(" ", quoted)
+                + " -type f -iname '*.apk' -exec stat -c '%s %n' {} + 2>/dev/null";
+        Result r = shell(command, 120000);
+        List<FileEntry> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String line : r.output.split("\\R")) {
+            line = line.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            int split = line.indexOf(' ');
+            if (split <= 0) {
+                continue;
+            }
+            long size;
+            try {
+                size = Long.parseLong(line.substring(0, split));
+            } catch (Exception e) {
+                continue;
+            }
+            String path = line.substring(split + 1).trim();
+            if (path.isEmpty() || !seen.add(path)) {
+                continue;
+            }
+            int slash = path.lastIndexOf('/');
+            String name = slash >= 0 ? path.substring(slash + 1) : path;
+            out.add(new FileEntry(name, path, false, size, 0));
+        }
+        out.sort(Comparator.comparing((FileEntry e) -> e.name,
+                String.CASE_INSENSITIVE_ORDER));
+        return out;
+    }
+
+    @Override
+    public void upload(List<String> localPaths, String remoteDir) throws IOException {
+        push(localPaths, remoteDir);
+    }
+
+    @Override
+    public void download(List<String> remotePaths, String localDir) throws IOException {
+        pull(remotePaths, localDir);
+    }
+
+    /** Открыть на Android окно запроса разрешения на доступ к файлам. */
+    public void requestStoragePermission() throws IOException {
+        String s = ensureSerial();
+        Result r = run(Arrays.asList(adb(), "-s", s, "shell", "am", "start", "-n",
+                "ru.miacomsoft.parorama/ru.miacomsoft.cv60.MainActivity",
+                "--ez", "request_storage_permission", "true"), 30000);
+        if (r.exit != 0) {
+            throw new IOException(r.output.trim().isEmpty()
+                    ? "adb am start error" : r.output.trim());
+        }
     }
 
     public String getAdbPath() {

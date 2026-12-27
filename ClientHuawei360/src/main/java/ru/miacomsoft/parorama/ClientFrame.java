@@ -260,7 +260,7 @@ public final class ClientFrame extends JFrame {
         seedScrcpyConfig();
         scrcpyPanel = new ScrcpyPanel(() -> "");
         fileCommander.setScrcpyPanel(scrcpyPanel);
-        fileCommander.setDeviceSupplier(() -> currentDevice);
+        fileCommander.setAppContext(() -> serverUrl(), () -> currentDevice, () -> token);
         JTabbedPane mainTabs = new JTabbedPane();
         mainTabs.addTab("Камера", cameraPanel);
         mainTabs.addTab("Scrcpy (ADB)", scrcpyPanel);

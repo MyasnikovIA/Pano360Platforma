@@ -30,6 +30,7 @@ public class FilePanel extends JPanel {
     private final JTextField pathField = new JTextField();
     private final EntryTableModel model = new EntryTableModel();
     private final JTable table = new JTable(model);
+    private JLabel titleLabel;
 
     private volatile String currentPath;
     private final AtomicLong loadSeq = new AtomicLong();
@@ -53,9 +54,13 @@ public class FilePanel extends JPanel {
         upBtn.addActionListener(e -> up());
         JButton refreshBtn = new JButton("Обновить");
         refreshBtn.addActionListener(e -> refresh());
+        JButton rootsBtn = new JButton("Диски");
+        rootsBtn.setToolTipText("Выбрать диск или хранилище");
+        rootsBtn.addActionListener(e -> showRootsMenu(rootsBtn));
         JPanel navButtons = new JPanel(new FlowLayout(FlowLayout.LEFT, 2, 0));
         navButtons.add(upBtn);
         navButtons.add(refreshBtn);
+        navButtons.add(rootsBtn);
         top.add(navButtons, BorderLayout.WEST);
         pathField.addActionListener(e -> navigate(pathField.getText().trim()));
         pathField.setToolTipText("Введите путь и нажмите Enter");
@@ -66,9 +71,9 @@ public class FilePanel extends JPanel {
             }
         });
         top.add(pathField, BorderLayout.CENTER);
-        JLabel title = new JLabel(" " + backend.label() + " ");
-        title.setFont(title.getFont().deriveFont(Font.BOLD));
-        top.add(title, BorderLayout.EAST);
+        titleLabel = new JLabel(" " + backend.label() + " ");
+        titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD));
+        top.add(titleLabel, BorderLayout.EAST);
         add(top, BorderLayout.NORTH);
 
         table.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
@@ -172,6 +177,45 @@ public class FilePanel extends JPanel {
         }
     }
 
+    /** Обновить подпись панели (например, при смене транспорта ADB/приложение). */
+    public void updateTitle() {
+        if (titleLabel != null) {
+            titleLabel.setText(" " + backend.label() + " ");
+        }
+    }
+
+    private void showRootsMenu(final JButton anchor) {
+        new SwingWorker<List<FileEntry>, Void>() {
+            @Override
+            protected List<FileEntry> doInBackground() throws Exception {
+                return backend.roots();
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    List<FileEntry> roots = get();
+                    JPopupMenu menu = new JPopupMenu();
+                    if (roots.isEmpty()) {
+                        JMenuItem none = new JMenuItem("Список дисков недоступен");
+                        none.setEnabled(false);
+                        menu.add(none);
+                    } else {
+                        for (FileEntry root : roots) {
+                            JMenuItem item = new JMenuItem(root.name + "   " + root.path);
+                            item.addActionListener(a -> navigate(root.path));
+                            menu.add(item);
+                        }
+                    }
+                    menu.show(anchor, 0, anchor.getHeight());
+                } catch (Exception ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    commander.appendLog("Диски: " + cause.getMessage());
+                }
+            }
+        }.execute();
+    }
+
     // =====================================================================
     // Навигация
     // =====================================================================
@@ -224,6 +268,7 @@ public class FilePanel extends JPanel {
                     pathField.setText(path);
                     model.setEntries(entries);
                     table.clearSelection();
+                    updateTitle();
                 } catch (Exception ex) {
                     Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
                     commander.appendLog(backend.label() + ": " + cause.getMessage());

@@ -10,6 +10,7 @@ import org.json.JSONObject;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -19,10 +20,13 @@ import java.net.Socket;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -57,6 +61,7 @@ public final class RemoteLink implements AacAudioCapture.Sink {
     private final File mediaDirectory;
     private final CameraSession session;
     private final String deviceName;
+    private final Context context;
     private final ArrayBlockingQueue<OutboundVideo> videoQueue =
             new ArrayBlockingQueue<>(VIDEO_QUEUE);
     private final ArrayBlockingQueue<OutboundAudio> audioQueue =
@@ -84,6 +89,7 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         this.mediaDirectory = mediaDirectory;
         this.session = session;
         this.deviceName = settings.deviceName;
+        this.context = context;
         this.audioCapture = new AacAudioCapture(context, this);
     }
 
@@ -721,6 +727,9 @@ public final class RemoteLink implements AacAudioCapture.Sink {
             result.put("files", deleted);
             return result;
         }
+        if (normalized.startsWith("fs_")) {
+            return performFsCommand(normalized, params);
+        }
         throw new IOException("Неизвестная команда: " + type);
     }
 
@@ -833,12 +842,17 @@ public final class RemoteLink implements AacAudioCapture.Sink {
     }
 
     private void uploadFile(String base, String kind, File file) throws IOException {
+        uploadFile(base, kind, file.getName(), file, 30000);
+    }
+
+    private void uploadFile(String base, String kind, String name, File file,
+                            int readTimeoutMs) throws IOException {
         String url = joinUrl(base, "/api/v1/devices/" + encodePath(deviceName)
                 + "/upload?kind=" + encodeQuery(kind)
-                + "&name=" + encodeQuery(file.getName()));
+                + "&name=" + encodeQuery(name));
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-        connection.setReadTimeout(30000);
+        connection.setReadTimeout(readTimeoutMs);
         connection.setRequestMethod("POST");
         connection.setDoOutput(true);
         connection.setRequestProperty("Content-Type", "application/octet-stream");
@@ -859,6 +873,189 @@ public final class RemoteLink implements AacAudioCapture.Sink {
             int code = connection.getResponseCode();
             if (code < 200 || code >= 300) {
                 throw new IOException("Upload HTTP " + code);
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    // ==================================================================
+    // Файловый менеджер (работа без ADB через команды приложению)
+    // ==================================================================
+
+    private JSONObject performFsCommand(String type, JSONObject params) throws Exception {
+        switch (type) {
+            case "fs_roots":
+                return FsSupport.roots(context);
+            case "fs_list":
+                return FsSupport.list(params.optString("path", ""));
+            case "fs_delete":
+                return FsSupport.delete(params.optJSONArray("paths"));
+            case "fs_mkdir":
+                return FsSupport.mkdir(params.optString("path", ""));
+            case "fs_rename":
+                return FsSupport.rename(params.optString("from", ""),
+                        params.optString("to", ""));
+            case "fs_copy":
+                return FsSupport.copy(params.optJSONArray("paths"),
+                        params.optString("dst", ""), false);
+            case "fs_move":
+                return FsSupport.copy(params.optJSONArray("paths"),
+                        params.optString("dst", ""), true);
+            case "fs_find_apks":
+                return FsSupport.findApks(context);
+            case "fs_request_permission":
+                return FsSupport.requestPermission(context);
+            case "fs_permission_status":
+                return FsSupport.permissionStatus(context);
+            case "fs_fetch":
+                return fetchFs(params);
+            case "fs_put":
+                return putFs(params);
+            default:
+                throw new IOException("Неизвестная команда: " + type);
+        }
+    }
+
+    /**
+     * Собрать выбранные файлы/каталоги на устройстве и отправить на сервер
+     * для последующего скачивания клиентом.
+     */
+    private JSONObject fetchFs(JSONObject params) throws Exception {
+        JSONArray paths = params.optJSONArray("paths");
+        if (paths == null || paths.length() == 0) {
+            throw new IOException("Не указаны файлы");
+        }
+        List<File> files = new ArrayList<>();
+        for (int i = 0; i < paths.length(); i++) {
+            String path = paths.optString(i, "");
+            if (path.isEmpty()) {
+                continue;
+            }
+            File file = new File(path);
+            if (!file.exists()) {
+                throw new IOException("Не найдено: " + path);
+            }
+            files.add(file);
+        }
+        if (files.isEmpty()) {
+            throw new IOException("Не указаны файлы");
+        }
+        String base = baseCommandBase();
+        JSONObject result = new JSONObject();
+        if (files.size() == 1 && files.get(0).isFile()) {
+            File file = files.get(0);
+            String uploadName = "fs_" + UUID.randomUUID().toString().replace("-", "")
+                    + ".bin";
+            uploadFile(base, "fs", uploadName, file, 300000);
+            result.put("name", uploadName);
+            result.put("fileName", file.getName());
+            result.put("zip", false);
+            result.put("size", file.length());
+            return result;
+        }
+        String uploadName = "fs_" + UUID.randomUUID().toString().replace("-", "") + ".zip";
+        File zipFile = new File(context.getCacheDir(), uploadName);
+        try {
+            FsSupport.zipFiles(files, zipFile);
+            uploadFile(base, "fs", uploadName, zipFile, 300000);
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            zipFile.delete();
+        }
+        result.put("name", uploadName);
+        result.put("zip", true);
+        return result;
+    }
+
+    /**
+     * Принять файл/архив, загруженный клиентом на сервер, и сохранить его
+     * в выбранное место на устройстве.
+     */
+    private JSONObject putFs(JSONObject params) throws Exception {
+        String name = params.optString("name", "");
+        String path = params.optString("path", "");
+        boolean zip = params.optBoolean("zip", false);
+        if (name.isEmpty() || path.isEmpty()) {
+            throw new IOException("Не указаны параметры");
+        }
+        String base = baseCommandBase();
+        if (zip) {
+            File dir = new File(path);
+            if (!dir.exists() && !dir.mkdirs()) {
+                throw new IOException("Не удалось создать каталог: " + path);
+            }
+            File temp = new File(context.getCacheDir(),
+                    "fs_put_" + System.nanoTime() + ".zip");
+            try {
+                downloadFsFile(base, name, temp);
+                FsSupport.unzip(temp, dir);
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                temp.delete();
+            }
+        } else {
+            File target = new File(path);
+            File parent = target.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
+            if (target.exists()) {
+                JSONArray arr = new JSONArray();
+                arr.put(path);
+                JSONObject deleted = FsSupport.delete(arr);
+                JSONArray failed = deleted.optJSONArray("failed");
+                if (failed != null && failed.length() > 0) {
+                    throw new IOException("Не удалось заменить: " + failed);
+                }
+            }
+            File temp = new File(context.getCacheDir(),
+                    "fs_put_" + System.nanoTime() + ".part");
+            try {
+                downloadFsFile(base, name, temp);
+                if (!temp.renameTo(target)) {
+                    FsSupport.copyFile(temp, target);
+                    //noinspection ResultOfMethodCallIgnored
+                    temp.delete();
+                }
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                temp.delete();
+            }
+        }
+        JSONObject result = new JSONObject();
+        result.put("path", path);
+        return result;
+    }
+
+    private void downloadFsFile(String base, String name, File target) throws IOException {
+        String url = joinUrl(base, "/api/v1/devices/" + encodePath(deviceName)
+                + "/fs/download?name=" + encodeQuery(name));
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        connection.setReadTimeout(300000);
+        connection.setRequestMethod("GET");
+        connection.setRequestProperty("X-CV60-Token", settings.deviceToken);
+        try {
+            int code = connection.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw new IOException("Download HTTP " + code);
+            }
+            File parent = target.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
+            try (InputStream input = connection.getInputStream();
+                 OutputStream output = new FileOutputStream(target)) {
+                byte[] buffer = new byte[64 * 1024];
+                int read;
+                while ((read = input.read(buffer)) >= 0) {
+                    if (read > 0) {
+                        output.write(buffer, 0, read);
+                    }
+                }
             }
         } finally {
             connection.disconnect();

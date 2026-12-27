@@ -9,28 +9,28 @@ import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import java.util.prefs.Preferences;
 
 /**
  * Вкладка «File»: двухпанельный файловый менеджер в стиле Windows Commander.
  *
- * Левая панель — локальный компьютер (Windows), правая — Android-устройство
- * через ADB (тот же транспорт, что использует вкладка «Scrcpy (ADB)»).
- *
- * Поддерживается:
- *   • навигация по каталогам (двойной клик, «Вверх», поле пути);
- *   • копирование / перемещение / вставка (кнопки, контекстное меню, F5/F6);
- *   • удаление, переименование, создание папок — с обеих сторон;
- *   • загрузка файлов/папок на устройство (кнопка, drag&drop из Проводника);
- *   • скачивание файлов/папок с устройства (кнопка, drag&drop в левую панель);
- *   • drag&drop между панелями и из Проводника Windows.
+ * Левая панель — локальный компьютер (Windows), правая — Android-устройство.
+ * Для Android поддерживаются два транспорта:
+ *   • ADB (если доступен);
+ *   • приложение камеры (через сервер) — работает без отладки по ADB.
+ * В режиме «Авто» сначала пробуется ADB, при неудаче — приложение.
  */
 public class FileCommanderPanel extends JPanel {
 
     private static final String TRANSFER_PREFIX = "HUAWEI-FILE-ENTRIES:";
+    private static final Preferences PREFS =
+            Preferences.userRoot().node("ru/miacomsoft/parorama/client");
+    private static final String PREF_FILE_MODE = "file_access_mode";
 
     public static final class TransferData {
         public final List<FileEntry> entries;
@@ -45,20 +45,35 @@ public class FileCommanderPanel extends JPanel {
     private final LocalFileBackend localBackend = new LocalFileBackend();
     private final AdbFileBackend adbBackend = new AdbFileBackend();
 
+    private Supplier<String> serverUrlSupplier;
+    private Supplier<String> deviceSupplier;
+    private Supplier<String> tokenSupplier;
+
+    private final AppFileBackend appBackend = new AppFileBackend(
+            () -> serverUrlSupplier == null ? "" : serverUrlSupplier.get(),
+            () -> deviceSupplier == null ? "" : deviceSupplier.get(),
+            () -> tokenSupplier == null ? "" : tokenSupplier.get());
+
+    private final SwitchableFileBackend remoteBackend =
+            new SwitchableFileBackend(adbBackend, appBackend, SwitchableFileBackend.Mode.AUTO);
+
     private final FilePanel localPanel;
     private final FilePanel remotePanel;
+    private final ApkPanel apkPanel;
+    private final JTabbedPane remoteTabs = new JTabbedPane();
     private FilePanel activePanel;
 
     private List<FileEntry> clipboard = new ArrayList<>();
     private boolean clipboardFromLocal;
     private boolean clipboardMove;
 
+    private final JComboBox<SwitchableFileBackend.Mode> modeCombo =
+            new JComboBox<>(SwitchableFileBackend.Mode.values());
     private final JButton pasteButton = new JButton("Вставить");
-    private final JLabel adbStatusLabel = new JLabel("ADB: проверка…");
+    private final JLabel transportLabel = new JLabel("Передача: авто (ADB → приложение)");
     private final JTextArea logArea = new JTextArea(7, 80);
 
     private ScrcpyPanel scrcpyPanel;
-    private Supplier<String> deviceSupplier;
     private final AtomicBoolean autoConnecting = new AtomicBoolean(false);
 
     @FunctionalInterface
@@ -68,11 +83,19 @@ public class FileCommanderPanel extends JPanel {
 
     public FileCommanderPanel() {
         localPanel = new FilePanel(localBackend, this);
-        remotePanel = new FilePanel(adbBackend, this);
+        remotePanel = new FilePanel(remoteBackend, this);
+        apkPanel = new ApkPanel(this);
         activePanel = localPanel;
+
+        SwitchableFileBackend.Mode saved = SwitchableFileBackend.Mode.fromName(
+                PREFS.get(PREF_FILE_MODE, "AUTO"));
+        remoteBackend.setMode(saved);
+        remoteBackend.setTransportListener(this::updateTransportStatus);
+        modeCombo.setSelectedItem(saved);
+
         buildUi();
         updateButtons();
-        refreshAdbStatus();
+        updateTransportStatus();
     }
 
     // =====================================================================
@@ -124,14 +147,33 @@ public class FileCommanderPanel extends JPanel {
         row2.add(uploadBtn);
 
         JPanel row3 = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
-        row3.add(adbStatusLabel);
+        row3.add(new JLabel("Файлы Android:"));
+        modeCombo.setToolTipText("Способ работы с файлами Android-устройства");
+        modeCombo.addActionListener(e -> onModeChanged());
+        row3.add(modeCombo);
+        JButton permissionBtn = new JButton("Разрешить…");
+        permissionBtn.setToolTipText("Запросить на Android разрешение на доступ к файлам "
+                + "(внутренняя память, MicroSD, USB)");
+        permissionBtn.addActionListener(e -> requestAndroidPermission());
+        row3.add(permissionBtn);
+
+        JPanel row4 = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
+        row4.add(transportLabel);
 
         north.add(row1);
         north.add(row2);
         north.add(row3);
+        north.add(row4);
         add(north, BorderLayout.NORTH);
 
-        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, localPanel, remotePanel);
+        remoteTabs.addTab("File", remotePanel);
+        remoteTabs.addTab("APK", apkPanel);
+        remoteTabs.addChangeListener(e -> {
+            if (remoteTabs.getSelectedComponent() == apkPanel) {
+                apkPanel.refresh();
+            }
+        });
+        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, localPanel, remoteTabs);
         split.setResizeWeight(0.5);
         split.setDividerLocation(0.5);
         add(split, BorderLayout.CENTER);
@@ -168,6 +210,10 @@ public class FileCommanderPanel extends JPanel {
         });
     }
 
+    // =====================================================================
+    // Контекст и транспорт
+    // =====================================================================
+
     public void onShown() {
         tryAutoConnect();
         refreshPanels();
@@ -181,11 +227,62 @@ public class FileCommanderPanel extends JPanel {
         this.deviceSupplier = deviceSupplier;
     }
 
+    public void setAppContext(Supplier<String> serverUrl,
+                              Supplier<String> deviceName,
+                              Supplier<String> token) {
+        this.serverUrlSupplier = serverUrl;
+        this.deviceSupplier = deviceName;
+        this.tokenSupplier = token;
+    }
+
+    private void onModeChanged() {
+        SwitchableFileBackend.Mode mode =
+                (SwitchableFileBackend.Mode) modeCombo.getSelectedItem();
+        if (mode == null) {
+            return;
+        }
+        remoteBackend.setMode(mode);
+        PREFS.put(PREF_FILE_MODE, mode.name());
+        updateTransportStatus();
+        if (mode != SwitchableFileBackend.Mode.APP) {
+            tryAutoConnect();
+        }
+        refreshPanels();
+    }
+
+    private void updateTransportStatus() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::updateTransportStatus);
+            return;
+        }
+        transportLabel.setText(remoteBackend.transportStatus());
+        if (remotePanel != null) {
+            remotePanel.updateTitle();
+        }
+    }
+
+    public void refreshPanels() {
+        if (localPanel != null) {
+            localPanel.refresh();
+        }
+        if (remotePanel != null) {
+            remotePanel.refresh();
+        }
+        if (apkPanel != null && apkPanel.isShowing()) {
+            apkPanel.refresh();
+        }
+        updateTransportStatus();
+    }
+
     /**
      * Автоматически поднимает ADB-сессию для текущей камеры (если ещё не
-     * подключена), чтобы вкладка File работала сразу после подключения камеры.
+     * подключена). В режиме «только приложение» ADB не используется.
      */
     private void tryAutoConnect() {
+        if (remoteBackend.getMode() == SwitchableFileBackend.Mode.APP) {
+            updateTransportStatus();
+            return;
+        }
         final ScrcpyPanel sp = scrcpyPanel;
         final Supplier<String> sup = deviceSupplier;
         if (sp == null || sup == null) {
@@ -226,40 +323,9 @@ public class FileCommanderPanel extends JPanel {
         }.execute();
     }
 
-    public void refreshPanels() {
-        if (localPanel != null) {
-            localPanel.refresh();
-        }
-        if (remotePanel != null) {
-            remotePanel.refresh();
-        }
-        refreshAdbStatus();
-    }
-
-    private void refreshAdbStatus() {
-        new SwingWorker<String, Void>() {
-            @Override
-            protected String doInBackground() {
-                return adbBackend.connectedSerial();
-            }
-
-            @Override
-            protected void done() {
-                try {
-                    String s = get();
-                    if (s == null) {
-                        adbStatusLabel.setText("ADB: не подключён (подключитесь во вкладке «Scrcpy (ADB)»)");
-                        adbStatusLabel.setForeground(new Color(170, 0, 0));
-                    } else {
-                        adbStatusLabel.setText("ADB: " + s);
-                        adbStatusLabel.setForeground(new Color(0, 110, 0));
-                    }
-                } catch (Exception ex) {
-                    adbStatusLabel.setText("ADB: ошибка");
-                    adbStatusLabel.setForeground(new Color(170, 0, 0));
-                }
-            }
-        }.execute();
+    private void requestAndroidPermission() {
+        runTask("Запрос разрешения на Android",
+                () -> appendLog(remoteBackend.requestPermission()), null);
     }
 
     // =====================================================================
@@ -274,6 +340,21 @@ public class FileCommanderPanel extends JPanel {
 
     public boolean hasClipboard() {
         return !clipboard.isEmpty();
+    }
+
+    public FileBackend getRemoteBackend() {
+        return remoteBackend;
+    }
+
+    public File getLocalCurrentDir() {
+        String p = localPanel == null ? null : localPanel.getCurrentPath();
+        if (p != null && !p.isBlank()) {
+            File dir = new File(p);
+            if (dir.isDirectory()) {
+                return dir;
+            }
+        }
+        return new File(System.getProperty("user.home"));
     }
 
     public void copySelection(FilePanel source, boolean move) {
@@ -312,13 +393,18 @@ public class FileCommanderPanel extends JPanel {
             runTask(move ? "Перемещение" : "Копирование",
                     () -> localBackend.copyWithin(srcPaths, dstDir, move),
                     move ? this::clearClipboard : null);
-        } else if (!fromLocal && !toLocal) {
-            runTask(move ? "Перемещение на устройстве" : "Копирование на устройстве",
-                    () -> adbBackend.copyWithin(srcPaths, dstDir, move),
-                    move ? this::clearClipboard : null);
+        } else if (!fromLocal && toLocal) {
+            runTask(move ? "Перемещение на ПК" : "Скачивание на ПК", () -> {
+                remoteBackend.download(srcPaths, dstDir);
+                if (move) {
+                    for (String p : srcPaths) {
+                        remoteBackend.delete(p);
+                    }
+                }
+            }, move ? this::clearClipboard : null);
         } else if (fromLocal) {
             runTask(move ? "Перемещение на устройство" : "Загрузка на устройство", () -> {
-                adbBackend.push(srcPaths, dstDir);
+                remoteBackend.upload(srcPaths, dstDir);
                 if (move) {
                     for (String p : srcPaths) {
                         localBackend.delete(p);
@@ -326,14 +412,9 @@ public class FileCommanderPanel extends JPanel {
                 }
             }, move ? this::clearClipboard : null);
         } else {
-            runTask(move ? "Перемещение на ПК" : "Скачивание на ПК", () -> {
-                adbBackend.pull(srcPaths, dstDir);
-                if (move) {
-                    for (String p : srcPaths) {
-                        adbBackend.delete(p);
-                    }
-                }
-            }, move ? this::clearClipboard : null);
+            runTask(move ? "Перемещение на устройстве" : "Копирование на устройстве",
+                    () -> remoteBackend.copyWithin(srcPaths, dstDir, move),
+                    move ? this::clearClipboard : null);
         }
     }
 
@@ -455,7 +536,7 @@ public class FileCommanderPanel extends JPanel {
         }
         final List<String> src = paths(entries);
         final String target = dir.getAbsolutePath();
-        runTask("Скачивание на ПК", () -> adbBackend.pull(src, target), null);
+        runTask("Скачивание на ПК", () -> remoteBackend.download(src, target), null);
     }
 
     public void uploadSelectedToDevice() {
@@ -474,7 +555,32 @@ public class FileCommanderPanel extends JPanel {
         }
         final List<String> src = paths(entries);
         final String target = dst;
-        runTask("Загрузка на устройство", () -> adbBackend.push(src, target), null);
+        runTask("Загрузка на устройство", () -> remoteBackend.upload(src, target), null);
+    }
+
+    /** Скачать набор записей (например, APK) по одному в указанный каталог. */
+    public void downloadEntriesTo(List<FileEntry> entries, File localDir) {
+        if (entries == null || entries.isEmpty() || localDir == null) {
+            return;
+        }
+        final List<FileEntry> items = new ArrayList<>(entries);
+        final String target = localDir.getAbsolutePath();
+        runTask("Скачивание с Android (" + items.size() + ")", () -> {
+            List<String> errors = new ArrayList<>();
+            for (FileEntry e : items) {
+                try {
+                    List<String> one = new ArrayList<>();
+                    one.add(e.path);
+                    remoteBackend.download(one, target);
+                } catch (Exception ex) {
+                    errors.add(e.name + ": " + ex.getMessage());
+                }
+            }
+            if (!errors.isEmpty()) {
+                throw new IOException("Не скачано (" + errors.size() + "): "
+                        + String.join("; ", errors));
+            }
+        }, null);
     }
 
     // =====================================================================
@@ -497,7 +603,7 @@ public class FileCommanderPanel extends JPanel {
         if (target.isLocal()) {
             runTask("Копирование", () -> localBackend.copyWithin(src, dst, false), null);
         } else {
-            runTask("Загрузка на устройство", () -> adbBackend.push(src, dst), null);
+            runTask("Загрузка на устройство", () -> remoteBackend.upload(src, dst), null);
         }
     }
 
@@ -515,14 +621,14 @@ public class FileCommanderPanel extends JPanel {
             if (fromLocal) {
                 runTask("Копирование", () -> localBackend.copyWithin(src, dst, false), null);
             } else {
-                runTask("Скачивание на ПК", () -> adbBackend.pull(src, dst), null);
+                runTask("Скачивание на ПК", () -> remoteBackend.download(src, dst), null);
             }
         } else {
             if (fromLocal) {
-                runTask("Загрузка на устройство", () -> adbBackend.push(src, dst), null);
+                runTask("Загрузка на устройство", () -> remoteBackend.upload(src, dst), null);
             } else {
                 runTask("Копирование на устройстве",
-                        () -> adbBackend.copyWithin(src, dst, false), null);
+                        () -> remoteBackend.copyWithin(src, dst, false), null);
             }
         }
     }

@@ -16,10 +16,13 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.Surface;
@@ -165,6 +168,14 @@ public final class MainActivity extends Activity
     protected void onStart() {
         super.onStart();
         isStarted = true;
+        boolean requestStorageFromClient = false;
+        Intent startIntent = getIntent();
+        if (startIntent != null
+                && startIntent.getBooleanExtra("request_storage_permission", false)) {
+            requestStorageFromClient = true;
+            startIntent.removeExtra("request_storage_permission");
+            storagePermissionRequested = false;
+        }
         runtime = CameraRuntime.get(this);
         runtime.setListener(this);
         runtime.attachPreview(previewSurface);
@@ -176,6 +187,9 @@ public final class MainActivity extends Activity
         requestNotificationPermissionIfNeeded();
         requestActivityRecognitionPermissionIfNeeded();
         requestStoragePermissionIfNeeded();
+        if (requestStorageFromClient) {
+            maybeShowAllFilesAccessPrompt();
+        }
         ensureScrcpyAgent();
         refreshUi();
     }
@@ -226,6 +240,13 @@ public final class MainActivity extends Activity
             autoPermissionRequested = false;
             permissionRequestInFlight = false;
             refreshUsbDevice(true, false);
+        }
+        if (intent != null
+                && intent.getBooleanExtra("request_storage_permission", false)) {
+            intent.removeExtra("request_storage_permission");
+            storagePermissionRequested = false;
+            requestStoragePermissionIfNeeded();
+            maybeShowAllFilesAccessPrompt();
         }
         maybeStartCamera();
         refreshUi();
@@ -724,6 +745,42 @@ public final class MainActivity extends Activity
                     Manifest.permission.WRITE_EXTERNAL_STORAGE,
                     Manifest.permission.READ_EXTERNAL_STORAGE
             }, REQUEST_STORAGE);
+        }
+    }
+
+    /**
+     * Запрос «доступа ко всем файлам» (Android 11+), необходимого для работы
+     * с MicroSD и USB-накопителями. Вызывается по команде клиента.
+     */
+    private void maybeShowAllFilesAccessPrompt() {
+        if (Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Доступ к файлам")
+                .setMessage("Чтобы клиент мог работать с внутренней памятью, MicroSD "
+                        + "и USB-накопителями, разрешите приложению доступ ко всем файлам.")
+                .setPositiveButton("Открыть настройки",
+                        (dialog, which) -> openAllFilesAccessSettings())
+                .setNegativeButton("Позже", null)
+                .show();
+    }
+
+    private void openAllFilesAccessSettings() {
+        try {
+            Intent intent = new Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(
+                        Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            } catch (Exception e2) {
+                Toast.makeText(this,
+                        "Не удалось открыть настройки: " + e2.getMessage(),
+                        Toast.LENGTH_LONG).show();
+            }
         }
     }
 

@@ -833,6 +833,25 @@ public final class CameraServer {
             sendJson(exchange, 200, new JSONObject().put("ok", true));
             return;
         }
+        // Отдача файла, ранее загруженного клиентом для передачи на устройство
+        // (команда fs_put). Доступна только Android-устройству по его токену.
+        if (parts.length == 3 && "fs".equals(parts[1]) && "download".equals(parts[2])
+                && ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method))) {
+            Map<String, String> query = parseQuery(exchange.getRequestURI().getRawQuery());
+            String fileName = query.getOrDefault("name", "");
+            if (!validFileName(fileName)) {
+                sendJson(exchange, 400, error("bad file name"));
+                return;
+            }
+            File dir = new File(new File(uploadsDir, safeName(name)), "fs_up");
+            File file = new File(dir, fileName);
+            if (!file.isFile()) {
+                sendJson(exchange, 404, error("fs file not found"));
+                return;
+            }
+            sendStoredFile(exchange, file, fileName);
+            return;
+        }
         sendJson(exchange, 404, error("unknown device API"));
     }
 
@@ -1196,6 +1215,74 @@ public final class CameraServer {
                 downloadFile(exchange, device, query.get("name"));
                 return;
             }
+            if (parts.length == 4 && "fs".equals(parts[2])) {
+                if (!clientTokenValid(name, query.get("token"))) {
+                    sendJson(exchange, 403, error("auth required"));
+                    return;
+                }
+                String action = parts[3];
+                if ("upload".equals(action) && "POST".equalsIgnoreCase(method)) {
+                    String fileName = query.getOrDefault("name", "");
+                    if (!validFileName(fileName)) {
+                        sendJson(exchange, 400, error("bad file name"));
+                        return;
+                    }
+                    File dir = new File(new File(uploadsDir, safeName(name)), "fs_up");
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                    File file = new File(dir, fileName);
+                    try (InputStream input = exchange.getRequestBody()) {
+                        Files.copy(input, file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    JSONObject response = new JSONObject();
+                    response.put("ok", true);
+                    response.put("name", fileName);
+                    response.put("size", file.length());
+                    sendJson(exchange, 200, response);
+                    return;
+                }
+                if ("download".equals(action)
+                        && ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method))) {
+                    String fileName = query.getOrDefault("name", "");
+                    if (!validFileName(fileName)) {
+                        sendJson(exchange, 400, error("bad file name"));
+                        return;
+                    }
+                    File dir = new File(new File(uploadsDir, safeName(name)), "fs");
+                    File file = new File(dir, fileName);
+                    if (!file.isFile()) {
+                        sendJson(exchange, 404, error("fs file not found"));
+                        return;
+                    }
+                    sendStoredFile(exchange, file, fileName);
+                    return;
+                }
+                if ("delete".equals(action) && "POST".equalsIgnoreCase(method)) {
+                    String fileName = query.getOrDefault("name", "");
+                    if (!validFileName(fileName)) {
+                        sendJson(exchange, 400, error("bad file name"));
+                        return;
+                    }
+                    String kind = query.getOrDefault("kind", "fs");
+                    if (!"fs".equals(kind) && !"fs_up".equals(kind)) {
+                        kind = "fs";
+                    }
+                    File dir = new File(new File(uploadsDir, safeName(name)), kind);
+                    File file = new File(dir, fileName);
+                    boolean deleted = file.isFile() && file.delete();
+                    if (deleted) {
+                        final File target = file;
+                        device.uploads.removeIf(u -> u.file != null && u.file.equals(target));
+                    }
+                    JSONObject response = new JSONObject();
+                    response.put("ok", true);
+                    response.put("deleted", deleted);
+                    sendJson(exchange, 200, response);
+                    return;
+                }
+                sendJson(exchange, 400, error("bad fs action"));
+                return;
+            }
             if (parts.length == 4 && "stream".equals(parts[2])
                     && ("video".equals(parts[3]) || "video.h264".equals(parts[3]))) {
                 if (!clientTokenValid(name, query.get("token"))) {
@@ -1263,7 +1350,10 @@ public final class CameraServer {
             return;
         }
         Command command = device.enqueue(type, params, false, false);
-        if (!command.await(120000)) {
+        String lowerType = type.toLowerCase(Locale.ROOT);
+        long timeoutMs = ("fs_fetch".equals(lowerType) || "fs_put".equals(lowerType)
+                || "fs_find_apks".equals(lowerType)) ? 300000L : 120000L;
+        if (!command.await(timeoutMs)) {
             sendJson(exchange, 504, error("command timeout"));
             return;
         }
@@ -1364,6 +1454,32 @@ public final class CameraServer {
                 device.audioSubscribers.remove(subscriber);
             }
             exchange.close();
+        }
+    }
+
+    /** Отдать сохранённый файл (передача файлового менеджера). */
+    private void sendStoredFile(HttpExchange exchange, File file, String fileName)
+            throws IOException {
+        String baseName = fileName == null ? file.getName() : fileName;
+        exchange.getResponseHeaders().set("Content-Type", mimeType(baseName));
+        exchange.getResponseHeaders().set("Content-Disposition",
+                "attachment; filename=\"" + baseName.replace("\"", "") + "\"");
+        long length = file.length();
+        if ("HEAD".equalsIgnoreCase(exchange.getRequestMethod())) {
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+            return;
+        }
+        exchange.sendResponseHeaders(200, length);
+        try (InputStream input = new FileInputStream(file);
+             OutputStream output = exchange.getResponseBody()) {
+            byte[] buffer = new byte[65536];
+            int read;
+            while ((read = input.read(buffer)) >= 0) {
+                if (read > 0) {
+                    output.write(buffer, 0, read);
+                }
+            }
         }
     }
 
