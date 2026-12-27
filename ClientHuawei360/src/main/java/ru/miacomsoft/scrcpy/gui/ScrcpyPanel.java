@@ -321,6 +321,88 @@ public class ScrcpyPanel extends JPanel {
         config.rememberDevicePassword(deviceName, password);
     }
 
+    /**
+     * Программное (без диалога) подключение ADB-сессии к Android-агенту по
+     * сохранённому паролю. Используется вкладкой File для доступа к файловой
+     * системе устройства. Вызывать из фонового потока.
+     */
+    public boolean ensureAdbSession(String deviceName) {
+        if (deviceName == null || deviceName.isEmpty()) {
+            return false;
+        }
+        RelayClient r = relay;
+        if (r == null || !r.isConnected()) {
+            appendLog("ADB: нет соединения с relay");
+            return false;
+        }
+        String session = r.getCurrentSession();
+        if (session == null || session.isEmpty()) {
+            String password = config.getDevicePassword(deviceName);
+            if (password == null) {
+                password = "";
+            }
+            try {
+                session = r.requestConnect(deviceName, password)
+                        .get(30, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                appendLog("ADB: подключение к «" + deviceName + "» не удалось: " + msg(e));
+                return false;
+            }
+            if (session == null || session.isEmpty()) {
+                return false;
+            }
+        }
+        LocalAdbBridge b = bridge;
+        if (b == null || !b.isRunning()) {
+            try {
+                b = new LocalAdbBridge(r, config.getLocalPort(), new BridgeListener());
+                b.start();
+                bridge = b;
+            } catch (IOException e) {
+                appendLog("ADB: не удалось запустить локальный мост: " + e.getMessage());
+                return false;
+            }
+        }
+        adbConnectLocal();
+        return true;
+    }
+
+    /** Подключить локальный adb к мосту, не разрывая уже активное подключение. */
+    private void adbConnectLocal() {
+        try {
+            String adbPath = resolveAdbPath();
+            String addr = "127.0.0.1:" + config.getLocalPort();
+            if (isAdbDeviceOnline(adbPath, addr)) {
+                return;
+            }
+            runProcess(adbPath, "connect", addr);
+            runProcessWithTimeout(15000L, adbPath, "-s", addr, "wait-for-device");
+        } catch (Exception e) {
+            appendLog("ADB: adb connect: " + e.getMessage());
+        }
+    }
+
+    private boolean isAdbDeviceOnline(String adbPath, String addr) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder(adbPath, "devices");
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            String out;
+            try (java.io.InputStream in = p.getInputStream()) {
+                out = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+            p.waitFor(10, TimeUnit.SECONDS);
+            for (String line : out.split("\\R")) {
+                String[] parts = line.trim().split("\\s+");
+                if (parts.length >= 2 && parts[0].equals(addr) && "device".equals(parts[1])) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
     private Window ownerWindow() {
         Window window = SwingUtilities.getWindowAncestor(this);
         return window;

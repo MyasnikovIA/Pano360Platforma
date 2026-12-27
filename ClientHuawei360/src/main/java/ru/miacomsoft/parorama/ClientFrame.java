@@ -9,6 +9,7 @@ import uk.co.caprica.vlcj.player.component.EmbeddedMediaPlayerComponent;
 
 import ru.miacomsoft.scrcpy.gui.ScrcpyPanel;
 import ru.miacomsoft.scrcpy.util.Config;
+import ru.miacomsoft.parorama.files.FileCommanderPanel;
 
 import javax.swing.*;
 import java.awt.*;
@@ -135,7 +136,18 @@ public final class ClientFrame extends JFrame {
         cameraPanel.add(west, BorderLayout.WEST);
 
         initializeVideo();
-        cameraPanel.add(videoHolder, BorderLayout.CENTER);
+        // Вкладки области видео: View (текущий просмотр, по умолчанию) и
+        // File (двухпанельный файловый менеджер Windows Commander).
+        JTabbedPane centerTabs = new JTabbedPane();
+        centerTabs.addTab("View", videoHolder);
+        FileCommanderPanel fileCommander = new FileCommanderPanel();
+        centerTabs.addTab("File", fileCommander);
+        centerTabs.addChangeListener(e -> {
+            if (centerTabs.getSelectedComponent() == fileCommander) {
+                fileCommander.onShown();
+            }
+        });
+        cameraPanel.add(centerTabs, BorderLayout.CENTER);
 
         JPanel east = new JPanel(new BorderLayout(4, 4));
         east.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
@@ -247,6 +259,8 @@ public final class ClientFrame extends JFrame {
 
         seedScrcpyConfig();
         scrcpyPanel = new ScrcpyPanel(() -> "");
+        fileCommander.setScrcpyPanel(scrcpyPanel);
+        fileCommander.setDeviceSupplier(() -> currentDevice);
         JTabbedPane mainTabs = new JTabbedPane();
         mainTabs.addTab("Камера", cameraPanel);
         mainTabs.addTab("Scrcpy (ADB)", scrcpyPanel);
