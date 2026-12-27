@@ -1,0 +1,30 @@
+{
+  "hotSpots": [
+    {
+      "createdAt": "2026-01-16T12:21:30.301Z",
+      "panorama_url": "http://www.smwrap.ru:9092/Pano360Git/img/Tailand_2024/Phuket/PIC_20240604_175001.jpg",
+      "name": "Без имени",
+      "targetPitch": -0.785847445549,
+      "id": 1768566090301,
+      "text": "Точка перехода",
+      "pitch": 1.94006578645,
+      "type": "scene",
+      "targetYaw": 36.543868255252,
+      "yaw": 57.050874226407
+    },
+    {
+      "createdAt": "2026-01-16T12:22:30.309Z",
+      "panorama_url": "http://www.smwrap.ru:9092/Pano360Git/img/Tailand_2024/Phuket/PIC_20240604_174831.jpg",
+      "name": "Без имени",
+      "targetPitch": -4.159951416742,
+      "id": 1768566150309,
+      "text": "Точка перехода",
+      "pitch": -6.884456527451,
+      "type": "scene",
+      "targetYaw": -115.325764362157,
+      "yaw": -121.540368981713
+    }
+  ],
+  "pitchCam": -4.3394495110257045,
+  "yawCam": 35.24854746074882
+}
