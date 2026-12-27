@@ -118,7 +118,13 @@ public final class CameraSession {
 
     public void startTour() {
         if (running) {
-            actions.offer(Action.startTour());
+            actions.offer(Action.startTour(null));
+        }
+    }
+
+    public void startTour(String name) {
+        if (running) {
+            actions.offer(Action.startTour(name));
         }
     }
 
@@ -406,14 +412,23 @@ public final class CameraSession {
                 } else if (tourActive) {
                     notifyMessage("Тур уже идёт");
                 } else {
-                    tourManager.startTour();
-                    tourActive = true;
-                    notifyMessage("Тур начат. Снимайте точки: кадры свяжутся автоматически.");
+                    try {
+                        tourManager.startTour(action.tourName);
+                        repository.setOutputDirectory(tourManager.getTourDirectory());
+                        tourActive = true;
+                        notifyMessage("Тур начат: " + tourManager.getTourName()
+                                + ". Снимайте точки: кадры свяжутся автоматически.");
+                    } catch (Exception e) {
+                        repository.setOutputDirectory(null);
+                        tourActive = false;
+                        notifyMessage("Не удалось начать тур: " + e.getMessage());
+                    }
                 }
                 break;
             case TOUR_STOP:
                 if (tourActive) {
                     tourManager.stopTour();
+                    repository.setOutputDirectory(null);
                     tourActive = false;
                     notifyMessage("Тур завершён");
                 } else {
@@ -528,6 +543,7 @@ public final class CameraSession {
         mainHandler.post(sensorFusion::stop);
         if (tourActive) {
             tourManager.stopTour();
+            repository.setOutputDirectory(null);
             tourActive = false;
         }
         if (state.recordActive && state.recorder != null) {
@@ -667,15 +683,21 @@ public final class CameraSession {
         final Type type;
         final int photoResolution;
         final Surface surface;
+        final String tourName;
 
         private Action(Type type, int photoResolution) {
-            this(type, photoResolution, null);
+            this(type, photoResolution, null, null);
         }
 
         private Action(Type type, int photoResolution, Surface surface) {
+            this(type, photoResolution, surface, null);
+        }
+
+        private Action(Type type, int photoResolution, Surface surface, String tourName) {
             this.type = type;
             this.photoResolution = photoResolution;
             this.surface = surface;
+            this.tourName = tourName;
         }
 
         static Action stop() {
@@ -694,8 +716,8 @@ public final class CameraSession {
             return new Action(Type.STOP_RECORDING, 0);
         }
 
-        static Action startTour() {
-            return new Action(Type.TOUR_START, 0);
+        static Action startTour(String name) {
+            return new Action(Type.TOUR_START, 0, null, name);
         }
 
         static Action stopTour() {

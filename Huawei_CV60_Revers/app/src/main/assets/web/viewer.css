@@ -569,11 +569,6 @@ select:focus {
     top: 66px !important;
 }
 
-.pnlm-hotspot.pnlm-scene .pnlm-hotspot-base,
-.pnlm-hotspot {
-    transition: transform .15s ease;
-}
-
 @media (max-width: 920px) {
     #app {
         flex-direction: column;

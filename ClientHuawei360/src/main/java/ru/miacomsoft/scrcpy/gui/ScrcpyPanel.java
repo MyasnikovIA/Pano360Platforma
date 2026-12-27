@@ -33,6 +33,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
@@ -85,6 +86,8 @@ public class ScrcpyPanel extends JPanel {
     private volatile LocalAdbBridge bridge;
     private ConnectDialog activeConnectDialog;
     private volatile Process scrcpyProcess;
+    private volatile String sessionDevice;
+    private final AtomicLong sessionEndSerial = new AtomicLong();
 
     // --- состояние ---
     private final List<RelayClient.DeviceInfo> devices = new ArrayList<>();
@@ -299,6 +302,7 @@ public class ScrcpyPanel extends JPanel {
         RelayClient r = relay;
         bridge = null;
         relay = null;
+        sessionDevice = null;
         if (b != null) {
             try { b.close(); } catch (RuntimeException ignored) {}
         }
@@ -326,7 +330,7 @@ public class ScrcpyPanel extends JPanel {
      * сохранённому паролю. Используется вкладкой File для доступа к файловой
      * системе устройства. Вызывать из фонового потока.
      */
-    public boolean ensureAdbSession(String deviceName) {
+    public synchronized boolean ensureAdbSession(String deviceName) {
         if (deviceName == null || deviceName.isEmpty()) {
             return false;
         }
@@ -335,8 +339,38 @@ public class ScrcpyPanel extends JPanel {
             appendLog("ADB: нет соединения с relay");
             return false;
         }
+        String activeSession = r.getCurrentSession();
+        boolean switched = false;
+        if (activeSession != null && !activeSession.isEmpty()
+                && !deviceName.equals(sessionDevice)) {
+            // File должен работать с камерой, выбранной в списке. В relay
+            // одновременно живёт одна сессия, поэтому старую закрываем и
+            // ждём подтверждения сервера до запроса новой.
+            long serial = sessionEndSerial.get();
+            appendLog("ADB: переключение сессии на «" + deviceName + "»");
+            try {
+                r.requestDisconnect();
+            } catch (RuntimeException e) {
+                appendLog("ADB: ошибка закрытия старой сессии: " + e.getMessage());
+            }
+            if (!waitForSessionEnd(serial, 5000L)) {
+                appendLog("ADB: сервер не подтвердил закрытие старой сессии");
+            }
+            sessionDevice = null;
+            switched = true;
+        }
+
         String session = r.getCurrentSession();
+        boolean newConnection = false;
         if (session == null || session.isEmpty()) {
+            if (switched) {
+                try {
+                    Thread.sleep(250L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
             String password = config.getDevicePassword(deviceName);
             if (password == null) {
                 password = "";
@@ -351,7 +385,15 @@ public class ScrcpyPanel extends JPanel {
             if (session == null || session.isEmpty()) {
                 return false;
             }
+            sessionDevice = deviceName;
+            newConnection = true;
+        } else if (!deviceName.equals(sessionDevice)) {
+            // Сессия могла быть установлена вне File. Переподключаем adb,
+            // чтобы не остаться на прежнем устройстве.
+            sessionDevice = deviceName;
+            newConnection = true;
         }
+
         LocalAdbBridge b = bridge;
         if (b == null || !b.isRunning()) {
             try {
@@ -363,8 +405,47 @@ public class ScrcpyPanel extends JPanel {
                 return false;
             }
         }
-        adbConnectLocal();
+        if (newConnection) {
+            forceAdbReconnect();
+        } else {
+            adbConnectLocal();
+        }
+        final String connectedSession = session;
+        SwingUtilities.invokeLater(() -> {
+            setStatus("Сессия активна: " + deviceName
+                    + " (session=" + connectedSession + ")");
+            updateButtons();
+        });
         return true;
+    }
+
+    private boolean waitForSessionEnd(long serialBefore, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (sessionEndSerial.get() != serialBefore) {
+                return true;
+            }
+            try {
+                Thread.sleep(50L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return sessionEndSerial.get() != serialBefore;
+    }
+
+    private void forceAdbReconnect() {
+        try {
+            String adbPath = resolveAdbPath();
+            String addr = "127.0.0.1:" + config.getLocalPort();
+            runProcess(adbPath, "disconnect", addr);
+            runProcess(adbPath, "connect", addr);
+            runProcessWithTimeout(15000L, adbPath, "-s", addr, "wait-for-device");
+        } catch (Exception e) {
+            appendLog("ADB: не удалось переподключить локальный adb: " + e.getMessage());
+        }
+        adbConnectLocal();
     }
 
     /** Подключить локальный adb к мосту, не разрывая уже активное подключение. */
@@ -481,6 +562,7 @@ public class ScrcpyPanel extends JPanel {
             return;
         }
 
+        sessionDevice = target;
         appendLog("Подключение к «" + target + "» установлено, session=" + session);
 
         // Проверяем, жив ли мост. Если он упал после 10 ошибок — перезапускаем.
@@ -516,6 +598,7 @@ public class ScrcpyPanel extends JPanel {
         killScrcpy();
 
         r.requestDisconnect();
+        sessionDevice = null;
         appendLog("Запрошено отключение сессии.");
         setStatus("Отключение…");
         updateButtons();
@@ -777,6 +860,8 @@ public class ScrcpyPanel extends JPanel {
         @Override
         public void onSessionEnded(String reason) {
             // Сервер прислал disconnected: сессия закрыта, relay жив.
+            sessionDevice = null;
+            sessionEndSerial.incrementAndGet();
             SwingUtilities.invokeLater(() -> {
                 if (exiting) return;
                 appendLog("Сессия завершена: " + (reason == null || reason.isEmpty() ? "—" : reason));

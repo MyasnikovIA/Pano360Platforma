@@ -593,9 +593,13 @@ public final class RemoteLink implements AacAudioCapture.Sink {
             return result;
         }
         if (normalized.equals("start_tour")) {
-            session.startTour();
+            String name = params.optString("name", "").trim();
+            session.startTour(name.isEmpty() ? null : name);
             JSONObject result = new JSONObject();
             result.put("tour", "started");
+            if (!name.isEmpty()) {
+                result.put("name", name);
+            }
             return result;
         }
         if (normalized.equals("stop_tour")) {

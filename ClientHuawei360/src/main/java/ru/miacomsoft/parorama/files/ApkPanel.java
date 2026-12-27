@@ -9,6 +9,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Вкладка «APK» правой (Android) панели: список всех APK-файлов устройства
@@ -22,10 +23,19 @@ public class ApkPanel extends JPanel {
     private final ApkTableModel model = new ApkTableModel();
     private final JTable table = new JTable(model);
     private List<FileEntry> allEntries = new ArrayList<>();
+    private final AtomicLong loadSeq = new AtomicLong();
 
     public ApkPanel(FileCommanderPanel owner) {
         this.owner = owner;
         buildUi();
+    }
+
+    /** Очистить список при смене Android-устройства. */
+    public void clear() {
+        loadSeq.incrementAndGet();
+        allEntries = new ArrayList<>();
+        applyFilter();
+        statusLabel.setText("APK: —");
     }
 
     private void buildUi() {
@@ -66,6 +76,7 @@ public class ApkPanel extends JPanel {
 
     /** Перечитать список APK с устройства. */
     public void refresh() {
+        final long seq = loadSeq.incrementAndGet();
         statusLabel.setText("Поиск APK…");
         owner.appendLog("Поиск APK на устройстве…");
         new SwingWorker<List<FileEntry>, Void>() {
@@ -76,6 +87,9 @@ public class ApkPanel extends JPanel {
 
             @Override
             protected void done() {
+                if (seq != loadSeq.get()) {
+                    return;
+                }
                 try {
                     allEntries = new ArrayList<>(get());
                     applyFilter();

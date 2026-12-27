@@ -208,7 +208,7 @@ class PanoramaPlayer {
             const scene = jsonConfig.scenes.scene1;
             scene.title = "Default Panorama";
             scene.panorama = defaultImage;
-            scene.hotSpots = this.formatHotSpots(hotspotsFromJson);
+            scene.hotSpots = this.formatHotSpots(hotspotsFromJson, defaultImage);
 
             // Set camera direction
             if (cameraDirection.pitchCam !== undefined) {
@@ -260,18 +260,16 @@ class PanoramaPlayer {
             scene.yaw = cameraDirection.yawCam;
         }
 
-        scene.hotSpots = hotspotsData.map(function(hotspot) {
-            return {
-                pitch: hotspot.pitch,
-                yaw: hotspot.yaw,
-                type: hotspot.type || "scene",
-                text: hotspot.text || "Переход",
-                sceneId: "scene1",
-                panorama_url: hotspot.panorama_url,
-                point_pitch: hotspot.targetPitch || 0,
-                point_yaw: hotspot.targetYaw || 0
-            };
-        });
+        scene.hotSpots = hotspotsData.map((hotspot) => ({
+            pitch: hotspot.pitch,
+            yaw: hotspot.yaw,
+            type: hotspot.type || "scene",
+            text: hotspot.text || "Переход",
+            sceneId: "scene1",
+            panorama_url: this.resolveHotspotUrl(hotspot, imageUrl),
+            point_pitch: hotspot.targetPitch || 0,
+            point_yaw: hotspot.targetYaw || 0
+        }));
 
         this.createPannellumViewer(jsonConfig, imageUrl);
 
@@ -309,14 +307,14 @@ class PanoramaPlayer {
     /**
      * Format hotspot data for Pannellum
      */
-    formatHotSpots(hotspots) {
+    formatHotSpots(hotspots, imageUrl) {
         return hotspots.map(hotspot => ({
             pitch: hotspot.pitch,
             yaw: hotspot.yaw,
             type: hotspot.type || "scene",
             text: hotspot.text || "Переход",
             sceneId: "scene1",
-            panorama_url: hotspot.panorama_url,
+            panorama_url: this.resolveHotspotUrl(hotspot, imageUrl),
             point_pitch: hotspot.targetPitch || 0,
             point_yaw: hotspot.targetYaw || 0
         }));
@@ -417,6 +415,51 @@ class PanoramaPlayer {
         return path ? path.replace(/\\/g, '/') : path;
     }
 
+    /**
+     * Если в hotspot указано только имя файла (без каталогов), переход
+     * выполняется внутри каталога текущей панорамы. Ссылки с каталогами и
+     * абсолютные URL остаются в прежнем формате — так не ломаются другие
+     * источники панорам.
+     */
+    resolveHotspotUrl(hotspot, imageUrl) {
+        if (!hotspot) {
+            return '';
+        }
+        const rawUrl = hotspot.panorama_url || '';
+        const file = hotspot.panorama_file || '';
+        if (rawUrl) {
+            if (this.isOnlyFileName(rawUrl)) {
+                return new URL(rawUrl, this.directoryUrl(imageUrl)).href;
+            }
+            return rawUrl;
+        }
+        if (file) {
+            if (this.isOnlyFileName(file)) {
+                return new URL(file, this.directoryUrl(imageUrl)).href;
+            }
+            return file;
+        }
+        return '';
+    }
+
+    isOnlyFileName(value) {
+        return typeof value === 'string' && value.length > 0
+            && !this.isExternalUrl(value)
+            && !value.startsWith('//')
+            && value.indexOf('/') < 0
+            && value.indexOf('\\') < 0;
+    }
+
+    directoryUrl(url) {
+        try {
+            const absolute = new URL(url, window.location.href).href;
+            const cut = absolute.lastIndexOf('/');
+            return cut >= 0 ? absolute.substring(0, cut + 1) : absolute;
+        } catch (error) {
+            return '';
+        }
+    }
+
     isExternalUrl(url) {
         return /^https?:\/\//i.test(url);
     }
@@ -484,4 +527,3 @@ class PanoramaPlayer {
         return JSON.parse(xhr.response);
     }
 }
-

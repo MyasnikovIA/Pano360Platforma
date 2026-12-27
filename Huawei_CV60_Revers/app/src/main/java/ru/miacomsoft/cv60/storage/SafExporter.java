@@ -19,6 +19,11 @@ import java.util.Map;
  * document tree selected with ACTION_OPEN_DOCUMENT_TREE.  The document tree
  * API is what gives the app access to microSD cards and USB drives without
  * requiring MANAGE_EXTERNAL_STORAGE.
+ *
+ * <p>Nested folders (in particular a tour directory created by
+ * {@code TourManager}) are mirrored recursively: the directory is created in
+ * the selected tree and all photos, sidecar JSON files and the tour manifest
+ * are copied into it.</p>
  */
 public final class SafExporter {
     private static final String TAG = "CV60-Export";
@@ -28,18 +33,20 @@ public final class SafExporter {
         final String documentId;
         final long size;
         final long lastModified;
+        final boolean dir;
 
-        DocInfo(String documentId, long size, long lastModified) {
+        DocInfo(String documentId, long size, long lastModified, boolean dir) {
             this.documentId = documentId;
             this.size = size;
             this.lastModified = lastModified;
+            this.dir = dir;
         }
     }
 
     private final ContentResolver resolver;
     private final File sourceDirectory;
     private final Uri treeUri;
-    private final Uri parentUri;
+    private final String rootDocumentId;
     private final Map<String, String> lastStamp = new HashMap<>();
     private final Map<String, String> exportedStamp = new HashMap<>();
     private volatile boolean running;
@@ -49,8 +56,7 @@ public final class SafExporter {
         this.resolver = context.getApplicationContext().getContentResolver();
         this.sourceDirectory = sourceDirectory;
         this.treeUri = Uri.parse(treeUri);
-        String treeId = DocumentsContract.getTreeDocumentId(this.treeUri);
-        this.parentUri = DocumentsContract.buildDocumentUriUsingTree(this.treeUri, treeId);
+        this.rootDocumentId = DocumentsContract.getTreeDocumentId(this.treeUri);
     }
 
     public void start() {
@@ -87,58 +93,100 @@ public final class SafExporter {
     }
 
     private void scanOnce() {
-        File[] files = sourceDirectory.listFiles();
+        if (!sourceDirectory.isDirectory()) {
+            return;
+        }
+        scanDirectory(sourceDirectory, rootDocumentId, "");
+    }
+
+    private void scanDirectory(File sourceDir, String parentDocumentId, String relPrefix) {
+        File[] files = sourceDir.listFiles();
         if (files == null) {
             return;
         }
-        Map<String, DocInfo> children = listChildren();
+        Map<String, DocInfo> children = listChildren(parentDocumentId);
         for (File file : files) {
-            if (!file.isFile() || file.getName().startsWith(".")) {
+            String name = file.getName();
+            if (name.startsWith(".")) {
                 continue;
             }
-            String name = file.getName();
+            if (file.isDirectory()) {
+                DocInfo existing = children.get(name);
+                String directoryId = null;
+                if (existing != null && existing.dir) {
+                    directoryId = existing.documentId;
+                } else if (existing == null) {
+                    try {
+                        Uri created = DocumentsContract.createDocument(resolver,
+                                documentUri(parentDocumentId),
+                                DocumentsContract.Document.MIME_TYPE_DIR, name);
+                        if (created != null) {
+                            directoryId = DocumentsContract.getDocumentId(created);
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "Cannot create folder " + relPrefix + name + ": "
+                                + t.getMessage());
+                    }
+                }
+                if (directoryId != null) {
+                    scanDirectory(file, directoryId, relPrefix + name + "/");
+                }
+                continue;
+            }
+            if (!file.isFile()) {
+                continue;
+            }
+
+            String rel = relPrefix + name;
             long size = file.length();
             long modified = file.lastModified();
             String stamp = size + ":" + modified;
-            String previous = lastStamp.put(name, stamp);
+            String previous = lastStamp.put(rel, stamp);
             if (previous == null || !previous.equals(stamp)) {
                 // Wait until a file has stopped growing (video recording, JPEG
                 // rewrite, manifest update) before copying it.
                 continue;
             }
-            if (stamp.equals(exportedStamp.get(name))) {
+            if (stamp.equals(exportedStamp.get(rel))) {
                 continue;
             }
             DocInfo target = children.get(name);
+            if (target != null && target.dir) {
+                continue;
+            }
             if (target != null && target.size == size
                     && target.lastModified > 0 && target.lastModified >= modified) {
-                exportedStamp.put(name, stamp);
+                exportedStamp.put(rel, stamp);
                 continue;
             }
             try {
                 Uri documentUri = target != null
                         ? DocumentsContract.buildDocumentUriUsingTree(treeUri, target.documentId)
-                        : DocumentsContract.createDocument(resolver, parentUri,
-                        mimeType(name), name);
+                        : DocumentsContract.createDocument(resolver,
+                        documentUri(parentDocumentId), mimeType(name), name);
                 if (documentUri == null) {
                     continue;
                 }
                 copy(file, documentUri);
-                exportedStamp.put(name, stamp);
+                exportedStamp.put(rel, stamp);
                 children.put(name, new DocInfo(
                         DocumentsContract.getDocumentId(documentUri),
-                        size, System.currentTimeMillis()));
-                Log.i(TAG, "Exported " + name);
+                        size, System.currentTimeMillis(), false));
+                Log.i(TAG, "Exported " + rel);
             } catch (Throwable t) {
-                Log.w(TAG, "Export failed for " + name + ": " + t.getMessage());
+                Log.w(TAG, "Export failed for " + rel + ": " + t.getMessage());
             }
         }
     }
 
-    private Map<String, DocInfo> listChildren() {
+    private Uri documentUri(String documentId) {
+        return DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId);
+    }
+
+    private Map<String, DocInfo> listChildren(String parentDocumentId) {
         Map<String, DocInfo> result = new HashMap<>();
         Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-                treeUri, DocumentsContract.getTreeDocumentId(treeUri));
+                treeUri, parentDocumentId);
         String[] projection = {
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -156,21 +204,18 @@ public final class SafExporter {
             int modifiedColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
             int mimeColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
             while (cursor.moveToNext()) {
-                if (mimeColumn >= 0
-                        && DocumentsContract.Document.MIME_TYPE_DIR.equals(
-                        cursor.getString(mimeColumn))) {
-                    continue;
-                }
                 String id = idColumn >= 0 ? cursor.getString(idColumn) : null;
                 String name = nameColumn >= 0 ? cursor.getString(nameColumn) : null;
                 if (id == null || name == null) {
                     continue;
                 }
+                String mime = mimeColumn >= 0 ? cursor.getString(mimeColumn) : null;
+                boolean dir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
                 long size = sizeColumn >= 0 && !cursor.isNull(sizeColumn)
                         ? cursor.getLong(sizeColumn) : -1L;
                 long modified = modifiedColumn >= 0 && !cursor.isNull(modifiedColumn)
                         ? cursor.getLong(modifiedColumn) : 0L;
-                result.put(name, new DocInfo(id, size, modified));
+                result.put(name, new DocInfo(id, size, modified, dir));
             }
         } catch (Throwable t) {
             Log.w(TAG, "Cannot list SAF children: " + t.getMessage());

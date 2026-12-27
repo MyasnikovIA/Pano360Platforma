@@ -242,6 +242,23 @@ public class FilePanel extends JPanel {
         }
     }
 
+    /**
+     * Сбросить содержимое панели при переключении Android-устройства.
+     * Следующий refresh() загрузит уже каталог нового устройства.
+     */
+    public void clearForDeviceChange(String defaultDir) {
+        loadSeq.incrementAndGet();
+        model.setEntries(new ArrayList<>());
+        table.clearSelection();
+        String target = defaultDir == null ? "" : defaultDir.trim();
+        if (target.isEmpty()) {
+            target = backend.defaultDir();
+        }
+        currentPath = target;
+        pathField.setText(target);
+        updateTitle();
+    }
+
     public void up() {
         String parent = backend.parent(currentPath);
         if (parent != null) {

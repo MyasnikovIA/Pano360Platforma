@@ -33,6 +33,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.Spinner;
@@ -47,6 +48,7 @@ import ru.miacomsoft.cv60.camera.CameraSession;
 import ru.miacomsoft.cv60.camera.CameraDevices;
 import ru.miacomsoft.cv60.scrcpy.AgentPreferences;
 import ru.miacomsoft.cv60.scrcpy.AgentService;
+import ru.miacomsoft.cv60.tour.TourManager;
 import ru.miacomsoft.cv60.ui.AspectRatioSurfaceView;
 import ru.miacomsoft.cv60.ui.OrientationSupport;
 import ru.miacomsoft.cv60.util.NetworkUtils;
@@ -660,14 +662,40 @@ public final class MainActivity extends Activity
         }
         if (session.isTourActive()) {
             session.stopTour();
-            tourButton.setText("ТУР");
             lastMessage = "Остановка тура...";
         } else {
-            session.startTour();
-            tourButton.setText("СТОП ТУР");
-            lastMessage = "Запуск тура...";
+            showTourNameDialog();
         }
         refreshUi();
+    }
+
+    private void showTourNameDialog() {
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setText(TourManager.defaultTourName());
+        input.selectAll();
+        new AlertDialog.Builder(this)
+                .setTitle("Название тура")
+                .setMessage("Будет создана папка с этим именем в основном каталоге. "
+                        + "Все снимки тура и их JSON-метаданные будут сохранены в неё.")
+                .setView(input)
+                .setPositiveButton("Создать", (dialog, which) -> {
+                    String name = input.getText() == null
+                            ? "" : input.getText().toString().trim();
+                    if (name.isEmpty()) {
+                        name = TourManager.defaultTourName();
+                    }
+                    if (session == null || !liveViewActive) {
+                        Toast.makeText(this, "Live-view ещё не запущен",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    session.startTour(name);
+                    lastMessage = "Запуск тура...";
+                    refreshUi();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     private void requestLocationPermissionIfNeeded() {
@@ -860,8 +888,10 @@ public final class MainActivity extends Activity
         String liveUrl = "http://" + ip + ":" + serverPort + "/live.h264";
         String playlistUrl = "http://" + ip + ":" + serverPort + "/live.m3u";
         String filesUrl = "http://" + ip + ":" + serverPort + "/files/";
+        String toursUrl = "http://" + ip + ":" + serverPort + "/";
         String message = "Поток для VLC:\n" + liveUrl
                 + "\n\nПлейлист:\n" + playlistUrl
+                + "\n\nПанорамные туры (в браузере):\n" + toursUrl
                 + "\n\nФайлы:\n" + filesUrl
                 + "\n\nВ VLC: «Медиа → Открыть поток» и вставить ссылку.";
         new AlertDialog.Builder(this)

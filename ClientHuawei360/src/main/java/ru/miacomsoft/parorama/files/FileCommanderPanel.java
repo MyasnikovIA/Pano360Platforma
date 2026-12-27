@@ -159,6 +159,11 @@ public class FileCommanderPanel extends JPanel {
 
         JPanel row4 = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
         row4.add(transportLabel);
+        JButton userDirBtn = new JButton("Папка пользователя");
+        userDirBtn.setToolTipText("Перейти в пользовательский каталог Android "
+                + "(/sdcard, внутренняя память устройства)");
+        userDirBtn.addActionListener(e -> navigateToUserDirectory());
+        row4.add(userDirBtn);
 
         north.add(row1);
         north.add(row2);
@@ -215,8 +220,50 @@ public class FileCommanderPanel extends JPanel {
     // =====================================================================
 
     public void onShown() {
-        tryAutoConnect();
-        refreshPanels();
+        if (tryAutoConnect()) {
+            // Списки Android/APK обновятся после переподключения ADB-сессии
+            // (done() у SwingWorker вызовет refreshPanels()).
+            if (localPanel != null) {
+                localPanel.refresh();
+            }
+            updateTransportStatus();
+        } else {
+            refreshPanels();
+        }
+    }
+
+    /** Камера на сервере отключена/переключается: убираем данные старого Android. */
+    public void onDeviceDisconnected() {
+        if (apkPanel != null) {
+            apkPanel.clear();
+        }
+        if (remotePanel != null) {
+            remotePanel.clearForDeviceChange(remoteBackend.defaultDir());
+        }
+        updateTransportStatus();
+    }
+
+    /** В клиенте выбрана другая камера: заново подключаем File и списки APK. */
+    public void onDeviceChanged() {
+        if (apkPanel != null) {
+            apkPanel.clear();
+        }
+        if (remotePanel != null) {
+            remotePanel.clearForDeviceChange(remoteBackend.defaultDir());
+        }
+        if (!isShowing()) {
+            return;
+        }
+        if (!tryAutoConnect()) {
+            refreshPanels();
+        }
+    }
+
+    private void navigateToUserDirectory() {
+        remoteTabs.setSelectedIndex(0);
+        String path = remoteBackend.defaultDir();
+        remotePanel.navigate(path);
+        appendLog("Пользовательский каталог Android: " + path);
     }
 
     public void setScrcpyPanel(ScrcpyPanel scrcpyPanel) {
@@ -278,30 +325,27 @@ public class FileCommanderPanel extends JPanel {
      * Автоматически поднимает ADB-сессию для текущей камеры (если ещё не
      * подключена). В режиме «только приложение» ADB не используется.
      */
-    private void tryAutoConnect() {
+    private boolean tryAutoConnect() {
         if (remoteBackend.getMode() == SwitchableFileBackend.Mode.APP) {
             updateTransportStatus();
-            return;
+            return false;
         }
         final ScrcpyPanel sp = scrcpyPanel;
         final Supplier<String> sup = deviceSupplier;
         if (sp == null || sup == null) {
-            return;
+            return false;
         }
         final String name = sup.get();
         if (name == null || name.isEmpty()) {
-            return;
+            return false;
         }
         if (!autoConnecting.compareAndSet(false, true)) {
-            return;
+            return false;
         }
         appendLog("Проверка ADB…");
         new SwingWorker<Boolean, Void>() {
             @Override
             protected Boolean doInBackground() {
-                if (adbBackend.connectedSerial() != null) {
-                    return true;
-                }
                 return sp.ensureAdbSession(name);
             }
 
@@ -311,16 +355,26 @@ public class FileCommanderPanel extends JPanel {
                 try {
                     boolean ok = Boolean.TRUE.equals(get());
                     if (!ok) {
-                        appendLog("ADB не подключён: откройте вкладку «Scrcpy (ADB)» "
-                                + "и подключитесь вручную");
+                        appendLog("ADB-сессия через relay не активна: File использует "
+                                + "локальный ADB или режим приложения");
                     }
                 } catch (Exception ex) {
                     Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
                     appendLog("ADB: " + cause.getMessage());
                 }
                 refreshPanels();
+                if (remoteBackend.getMode() != SwitchableFileBackend.Mode.APP) {
+                    String currentName = sup.get();
+                    if (currentName != null && !currentName.isEmpty()
+                            && !currentName.equals(name)) {
+                        // Камеру успели переключить во время подключения —
+                        // переподключаемся к актуальной.
+                        tryAutoConnect();
+                    }
+                }
             }
         }.execute();
+        return true;
     }
 
     private void requestAndroidPermission() {

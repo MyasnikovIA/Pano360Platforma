@@ -24,8 +24,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -40,10 +42,10 @@ import ru.miacomsoft.cv60.util.NetworkUtils;
  * Local HTTP server.
  *
  * <ul>
- *   <li>{@code /} - HTML panorama viewer with a file sidebar</li>
- *   <li>{@code /api/library} - photo/video metadata for the viewer</li>
- *   <li>{@code /files/<name>} - saved JPEG/MP4/JSON and HTTP Range</li>
- *   <li>{@code PUT /files/<name>.json} - save a sidecar JSON from the web editor</li>
+ *   <li>{@code /} - WebPano360 start page (files and panorama tours)</li>
+ *   <li>{@code /api/library} - recursive photo/video metadata and tour list</li>
+ *   <li>{@code /files/<path>} - saved JPEG/MP4/JSON and HTTP Range, including tour folders</li>
+ *   <li>{@code PUT /files/<path>.json} - save a sidecar/project JSON from the web editor</li>
  *   <li>{@code /live.h264} - raw H.264 stream for VLC</li>
  *   <li>{@code /live.m3u} - VLC playlist</li>
  * </ul>
@@ -54,6 +56,7 @@ public final class HttpH264Server implements AutoCloseable {
     private static final int PORT_TRIES = 10;
     private static final int STREAM_QUEUE_DEPTH = 60;
     private static final int MAX_JSON_BODY = 2 * 1024 * 1024;
+    private static final int MAX_MEDIA_DEPTH = 8;
 
     private final File mediaDirectory;
     private final String canonicalMediaDirectory;
@@ -244,24 +247,22 @@ public final class HttpH264Server implements AutoCloseable {
                 return;
             }
             if (path.startsWith("/files/")) {
-                String encodedName = path.substring("/files/".length());
-                String name;
+                String encodedPath = path.substring("/files/".length());
+                String relativePath;
                 try {
-                    name = URLDecoder.decode(encodedName, "UTF-8");
+                    relativePath = URLDecoder.decode(encodedPath, "UTF-8");
                 } catch (Exception e) {
                     sendSimpleResponse(socket, 400, "Bad Request", "text/plain; charset=utf-8",
                             "Bad file name".getBytes(StandardCharsets.UTF_8), head);
                     return;
                 }
-                if (name.isEmpty() || name.contains("/") || name.contains("\\")
-                        || name.startsWith(".")) {
+                File file = resolveMediaFile(relativePath);
+                if (file == null) {
                     sendSimpleResponse(socket, 404, "Not Found", "text/plain; charset=utf-8",
                             "Not found".getBytes(StandardCharsets.UTF_8), head);
                     return;
                 }
-                File file = new File(mediaDirectory, name);
-                String canonical = file.getCanonicalPath();
-                if (!canonical.startsWith(canonicalMediaDirectory) || !file.isFile()) {
+                if (!file.isFile()) {
                     sendSimpleResponse(socket, 404, "Not Found", "text/plain; charset=utf-8",
                             "Not found".getBytes(StandardCharsets.UTF_8), head);
                     return;
@@ -270,8 +271,21 @@ public final class HttpH264Server implements AutoCloseable {
                 return;
             }
             if ("/".equals(path) || "/index.html".equals(path)
-                    || "/viewer.html".equals(path)) {
-                serveAsset(socket, "web/index.html", head);
+                    || "/tour.html".equals(path)) {
+                serveAsset(socket, "web360/index.html", head);
+                return;
+            }
+            if ("/viewer.html".equals(path) || "/edit.html".equals(path)
+                    || "/viewer_preview.html".equals(path)) {
+                serveAsset(socket, "web360" + path, head);
+                return;
+            }
+            if (path.startsWith("/lib/")) {
+                serveAsset(socket, "web360" + path, head);
+                return;
+            }
+            if (path.startsWith("/web360/")) {
+                serveAsset(socket, "web360/" + path.substring("/web360/".length()), head);
                 return;
             }
             if (path.startsWith("/web/")) {
@@ -338,16 +352,15 @@ public final class HttpH264Server implements AutoCloseable {
                             StandardCharsets.UTF_8), false);
             return;
         }
-        String name;
+        String relativeName;
         try {
-            name = URLDecoder.decode(path.substring("/files/".length()), "UTF-8");
+            relativeName = URLDecoder.decode(path.substring("/files/".length()), "UTF-8");
         } catch (Exception e) {
             sendSimpleResponse(socket, 400, "Bad Request", "text/plain; charset=utf-8",
                     "Bad file name".getBytes(StandardCharsets.UTF_8), false);
             return;
         }
-        if (name.isEmpty() || name.contains("/") || name.contains("\\")
-                || name.startsWith(".") || !name.endsWith(".json")) {
+        if (relativeName.isEmpty() || !relativeName.endsWith(".json")) {
             sendSimpleResponse(socket, 400, "Bad Request", "text/plain; charset=utf-8",
                     "Bad file name".getBytes(StandardCharsets.UTF_8), false);
             return;
@@ -371,19 +384,19 @@ public final class HttpH264Server implements AutoCloseable {
                     "Invalid JSON".getBytes(StandardCharsets.UTF_8), false);
             return;
         }
-        File file = new File(mediaDirectory, name);
-        String canonical = file.getCanonicalPath();
-        if (!canonical.startsWith(canonicalMediaDirectory) || file.isDirectory()) {
+        File file = resolveMediaFile(relativeName);
+        File parent = file == null ? null : file.getParentFile();
+        if (file == null || parent == null || !parent.isDirectory() || file.isDirectory()) {
             sendSimpleResponse(socket, 404, "Not Found", "text/plain; charset=utf-8",
                     "Not found".getBytes(StandardCharsets.UTF_8), false);
             return;
         }
         MetadataStore.writeText(file, text);
         boolean xmpUpdated = false;
-        String base = name.substring(0, name.length() - ".json".length());
-        File jpeg = new File(mediaDirectory, base + ".jpg");
+        String base = file.getName().substring(0, file.getName().length() - ".json".length());
+        File jpeg = new File(parent, base + ".jpg");
         if (!jpeg.isFile()) {
-            jpeg = new File(mediaDirectory, base + ".jpeg");
+            jpeg = new File(parent, base + ".jpeg");
         }
         if (jpeg.isFile()) {
             try {
@@ -414,31 +427,80 @@ public final class HttpH264Server implements AutoCloseable {
     }
 
     private String buildLibraryJson() throws JSONException {
-        JSONArray photos = new JSONArray();
-        JSONArray videos = new JSONArray();
-        JSONArray tours = new JSONArray();
-        File[] all = mediaDirectory.listFiles();
-        List<File> files = new ArrayList<>();
-        if (all != null) {
-            Collections.addAll(files, all);
-        }
-        Collections.sort(files, new Comparator<File>() {
+        List<JSONObject> photos = new ArrayList<>();
+        List<JSONObject> videos = new ArrayList<>();
+        Map<String, JSONObject> tourMap = new LinkedHashMap<>();
+        scanMediaDirectory(mediaDirectory, "", 0, photos, videos, tourMap);
+        sortByMtimeDesc(photos);
+        sortByMtimeDesc(videos);
+        List<JSONObject> tours = new ArrayList<>(tourMap.values());
+        Collections.sort(tours, new Comparator<JSONObject>() {
             @Override
-            public int compare(File left, File right) {
-                return Long.compare(right.lastModified(), left.lastModified());
+            public int compare(JSONObject left, JSONObject right) {
+                long lm = left.optLong("projectMtime", 0L);
+                long rm = right.optLong("projectMtime", 0L);
+                if (lm != rm) {
+                    return Long.compare(rm, lm);
+                }
+                return left.optString("name", "")
+                        .compareToIgnoreCase(right.optString("name", ""));
             }
         });
-        for (File file : files) {
-            if (!file.isFile() || file.getName().startsWith(".")) {
+
+        JSONArray photoArray = new JSONArray();
+        for (JSONObject photo : photos) {
+            photoArray.put(photo);
+        }
+        JSONArray videoArray = new JSONArray();
+        for (JSONObject video : videos) {
+            videoArray.put(video);
+        }
+        JSONArray tourArray = new JSONArray();
+        for (JSONObject tour : tours) {
+            tourArray.put(tour);
+        }
+        JSONObject root = new JSONObject();
+        root.put("generatedAt", System.currentTimeMillis());
+        root.put("port", getPort());
+        root.put("mediaBase", "/files/");
+        root.put("photos", photoArray);
+        root.put("videos", videoArray);
+        root.put("tours", tourArray);
+        return root.toString();
+    }
+
+    private void scanMediaDirectory(File directory, String relDir, int depth,
+                                    List<JSONObject> photos, List<JSONObject> videos,
+                                    Map<String, JSONObject> tours)
+            throws JSONException {
+        if (depth > MAX_MEDIA_DEPTH) {
+            return;
+        }
+        File[] children = directory.listFiles();
+        if (children == null) {
+            return;
+        }
+        for (File file : children) {
+            String name = file.getName();
+            if (name.startsWith(".")) {
                 continue;
             }
-            String name = file.getName();
+            if (file.isDirectory()) {
+                String rel = relDir.isEmpty() ? name : relDir + "/" + name;
+                scanMediaDirectory(file, rel, depth + 1, photos, videos, tours);
+                continue;
+            }
+            if (!file.isFile()) {
+                continue;
+            }
             String lower = name.toLowerCase(Locale.US);
-            if (lower.startsWith("tour_") && lower.endsWith(".json")) {
-                try {
-                    tours.put(MetadataStore.readJson(file));
-                } catch (Exception ignored) {
-                }
+            String rel = relDir.isEmpty() ? name : relDir + "/" + name;
+            if ("tour.json".equals(lower) || "project.json".equals(lower)) {
+                addTourManifest(file, relDir, rel, tours, false);
+                continue;
+            }
+            if (relDir.isEmpty() && lower.startsWith("tour_") && lower.endsWith(".json")) {
+                addTourManifest(file, "", name, tours, true);
                 continue;
             }
             boolean photo = lower.endsWith(".jpg") || lower.endsWith(".jpeg");
@@ -448,32 +510,94 @@ public final class HttpH264Server implements AutoCloseable {
             }
             JSONObject item = new JSONObject();
             item.put("name", name);
-            item.put("url", "/files/" + encodeName(name));
+            item.put("path", rel);
+            item.put("dir", relDir);
+            item.put("url", "/files/" + encodePath(rel));
             item.put("size", file.length());
             item.put("mtime", file.lastModified());
             File json = MetadataStore.jsonFileFor(file);
             if (json.isFile()) {
                 try {
                     item.put("metadata", MetadataStore.readJson(json));
-                    item.put("jsonUrl", "/files/" + encodeName(json.getName()));
-                    item.put("json", json.getName());
+                    String jsonName = withJsonExtension(name);
+                    String jsonRel = relDir.isEmpty() ? jsonName : relDir + "/" + jsonName;
+                    item.put("json", jsonName);
+                    item.put("jsonPath", jsonRel);
+                    item.put("jsonUrl", "/files/" + encodePath(jsonRel));
                 } catch (Exception e) {
                     item.put("metadataError", e.getMessage());
                 }
             }
             if (photo) {
-                photos.put(item);
+                photos.add(item);
             } else {
-                videos.put(item);
+                videos.add(item);
             }
         }
-        JSONObject root = new JSONObject();
-        root.put("generatedAt", System.currentTimeMillis());
-        root.put("port", getPort());
-        root.put("photos", photos);
-        root.put("videos", videos);
-        root.put("tours", tours);
-        return root.toString();
+    }
+
+    private void addTourManifest(File file, String relDir, String relPath,
+                                 Map<String, JSONObject> tours, boolean legacy)
+            throws JSONException {
+        JSONObject manifest;
+        try {
+            manifest = MetadataStore.readJson(file);
+        } catch (Exception e) {
+            return;
+        }
+        String key = legacy ? "legacy:" + relPath : relDir;
+        JSONObject existing = tours.get(key);
+        if (existing != null) {
+            // В одном каталоге предпочитаем tour.json файлу project.json.
+            boolean newIsCanonical = relPath.endsWith("tour.json");
+            boolean oldIsCanonical = existing.optString("project", "").endsWith("tour.json");
+            if (!newIsCanonical || oldIsCanonical) {
+                return;
+            }
+        }
+        if (manifest.optString("name", "").isEmpty()) {
+            String fallback = manifest.optString("id", "");
+            if (fallback.isEmpty()) {
+                fallback = relDir.isEmpty() ? "Тур" : new File(relDir).getName();
+            }
+            manifest.put("name", fallback);
+        }
+        if (manifest.optString("title", "").isEmpty()) {
+            manifest.put("title", manifest.optString("name", ""));
+        }
+        manifest.put("dir", relDir);
+        manifest.put("project", relPath);
+        manifest.put("projectUrl", "/files/" + encodePath(relPath));
+        manifest.put("projectMtime", file.lastModified());
+        tours.put(key, manifest);
+    }
+
+    private static void sortByMtimeDesc(List<JSONObject> items) {
+        Collections.sort(items, new Comparator<JSONObject>() {
+            @Override
+            public int compare(JSONObject left, JSONObject right) {
+                return Long.compare(right.optLong("mtime", 0L),
+                        left.optLong("mtime", 0L));
+            }
+        });
+    }
+
+    private static String withJsonExtension(String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        String base = dot > 0 ? fileName.substring(0, dot) : fileName;
+        return base + ".json";
+    }
+
+    private static String encodePath(String path) {
+        String[] segments = path.split("/");
+        StringBuilder result = new StringBuilder();
+        for (String segment : segments) {
+            if (result.length() > 0) {
+                result.append('/');
+            }
+            result.append(encodeName(segment));
+        }
+        return result.toString();
     }
 
     private void serveAsset(Socket socket, String assetPath, boolean head) throws IOException {
@@ -678,19 +802,12 @@ public final class HttpH264Server implements AutoCloseable {
     }
 
     private String buildFileListPage() {
-        File[] files = mediaDirectory.listFiles();
-        List<File> visible = new ArrayList<>();
-        if (files != null) {
-            for (File file : files) {
-                if (file.isFile() && !file.getName().startsWith(".")) {
-                    visible.add(file);
-                }
-            }
-        }
-        visible.sort(new Comparator<File>() {
+        List<String[]> visible = new ArrayList<>();
+        collectFileEntries(mediaDirectory, "", 0, visible);
+        Collections.sort(visible, new Comparator<String[]>() {
             @Override
-            public int compare(File left, File right) {
-                return Long.compare(right.lastModified(), left.lastModified());
+            public int compare(String[] left, String[] right) {
+                return left[0].compareToIgnoreCase(right[0]);
             }
         });
         StringBuilder html = new StringBuilder();
@@ -698,20 +815,78 @@ public final class HttpH264Server implements AutoCloseable {
                 .append("<title>CV60 files</title></head>")
                 .append("<body style=\"font-family:sans-serif;background:#1e1e1e;color:#eee;padding:24px\">")
                 .append("<h1>Файлы камеры</h1>")
-                .append("<p><a style=\"color:#4dd0e1\" href=\"/\">Панорамный просмотр</a></p><ul>");
+                .append("<p><a style=\"color:#4dd0e1\" href=\"/\">Панорамные туры</a></p><ul>");
         if (visible.isEmpty()) {
             html.append("<li>Пока нет сохранённых файлов.</li>");
         } else {
-            for (File file : visible) {
+            for (String[] entry : visible) {
+                String rel = entry[0];
                 html.append("<li><a style=\"color:#4dd0e1\" href=\"/files/")
-                        .append(encodeName(file.getName())).append("\">")
-                        .append(escapeHtml(file.getName()))
-                        .append("</a> — ").append(Math.max(1, file.length() / 1024))
+                        .append(encodePath(rel)).append("\">")
+                        .append(escapeHtml(rel))
+                        .append("</a> — ").append(Math.max(1, Long.parseLong(entry[1]) / 1024))
                         .append(" КБ</li>");
             }
         }
         html.append("</ul></body></html>");
         return html.toString();
+    }
+
+    private void collectFileEntries(File directory, String relDir, int depth,
+                                    List<String[]> out) {
+        if (depth > MAX_MEDIA_DEPTH) {
+            return;
+        }
+        File[] children = directory.listFiles();
+        if (children == null) {
+            return;
+        }
+        for (File file : children) {
+            String name = file.getName();
+            if (name.startsWith(".")) {
+                continue;
+            }
+            String rel = relDir.isEmpty() ? name : relDir + "/" + name;
+            if (file.isDirectory()) {
+                collectFileEntries(file, rel, depth + 1, out);
+            } else if (file.isFile()) {
+                out.add(new String[]{rel, String.valueOf(file.length())});
+            }
+        }
+    }
+
+    /**
+     * Преобразует относительный путь из URL в файл внутри каталога медиа.
+     * Разрешены вложенные каталоги (туры), но не абсолютные пути, «..» и
+     * скрытые сегменты.
+     */
+    private File resolveMediaFile(String relativePath) {
+        if (relativePath == null) {
+            return null;
+        }
+        String rel = relativePath.replace('\\', '/');
+        while (rel.startsWith("/")) {
+            rel = rel.substring(1);
+        }
+        if (rel.isEmpty()) {
+            return null;
+        }
+        for (String segment : rel.split("/")) {
+            if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)
+                    || segment.startsWith(".")) {
+                return null;
+            }
+        }
+        try {
+            File file = new File(mediaDirectory, rel);
+            String canonical = file.getCanonicalPath();
+            if (!canonical.startsWith(canonicalMediaDirectory)) {
+                return null;
+            }
+            return file;
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     private static String encodeName(String name) {

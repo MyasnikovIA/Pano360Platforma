@@ -35,10 +35,12 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -79,6 +81,7 @@ public final class ClientFrame extends JFrame {
     private EmbeddedMediaPlayerComponent videoComponent;
     private MediaPlayer audioPlayer;
     private ScrcpyPanel scrcpyPanel;
+    private FileCommanderPanel fileCommander;
     private String currentDevice;
     private String pendingPasswordDevice;
     private String pendingPassword;
@@ -140,7 +143,7 @@ public final class ClientFrame extends JFrame {
         // File (двухпанельный файловый менеджер Windows Commander).
         JTabbedPane centerTabs = new JTabbedPane();
         centerTabs.addTab("View", videoHolder);
-        FileCommanderPanel fileCommander = new FileCommanderPanel();
+        fileCommander = new FileCommanderPanel();
         centerTabs.addTab("File", fileCommander);
         centerTabs.addChangeListener(e -> {
             if (centerTabs.getSelectedComponent() == fileCommander) {
@@ -311,9 +314,32 @@ public final class ClientFrame extends JFrame {
 
     private void addCommandButton(JPanel parent, String label, String type) {
         JButton button = new JButton(label);
-        button.addActionListener(e -> sendCommand(type));
+        if ("start_tour".equals(type)) {
+            button.addActionListener(e -> startTourWithNameDialog());
+        } else {
+            button.addActionListener(e -> sendCommand(type));
+        }
         controlButtons.add(button);
         parent.add(button);
+    }
+
+    private void startTourWithNameDialog() {
+        String defaultName = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US)
+                .format(new Date());
+        Object answer = JOptionPane.showInputDialog(this,
+                "Название тура (будет создана папка с этим именем):",
+                "Новый панорамный тур", JOptionPane.PLAIN_MESSAGE, null, null,
+                defaultName);
+        if (answer == null) {
+            return;
+        }
+        String name = answer.toString().trim();
+        if (name.isEmpty()) {
+            name = defaultName;
+        }
+        JSONObject params = new JSONObject();
+        params.put("name", name);
+        sendCommand("start_tour", params);
     }
 
     private void setControlsEnabled(boolean enabled) {
@@ -678,6 +704,9 @@ public final class ClientFrame extends JFrame {
                     log("Ссылки для подключения готовы: вкладка «Ссылки подключения»");
                     setControlsEnabled(true);
                     startStream(item, newToken);
+                    if (fileCommander != null) {
+                        fileCommander.onDeviceChanged();
+                    }
                     logConnectionLinks();
                     // Сразу подтягиваем список файлов, чтобы он был доступен
                     // для выбора и скачивания без ручного нажатия кнопки.
@@ -812,6 +841,9 @@ public final class ClientFrame extends JFrame {
         currentDevice = null;
         token = null;
         streamPort = -1;
+        if (fileCommander != null) {
+            fileCommander.onDeviceDisconnected();
+        }
           telemetryArea.setText("");
           fileModel.clear();
           refreshVlcLinksTab();

@@ -25,6 +25,7 @@ public final class MediaRepository {
     private static final String DIRECTORY_NAME = "HuaweiCV60";
 
     private final File mediaDirectory;
+    private volatile File outputDirectory;
 
     public MediaRepository(Context context) {
         File base = context.getExternalFilesDir(null);
@@ -50,19 +51,42 @@ public final class MediaRepository {
         return mediaDirectory;
     }
 
+    /**
+     * Каталог, в который складываются новые фото/видео. Пока тур активен,
+     * CameraSession выставляет здесь каталог тура; временные файлы всегда
+     * остаются в основном каталоге.
+     */
+    public void setOutputDirectory(File directory) {
+        this.outputDirectory = directory;
+    }
+
+    public File getOutputDirectory() {
+        return outputDirectory;
+    }
+
+    private File outputDirectory() {
+        File dir = outputDirectory;
+        if (dir == null) {
+            ensureDirectory();
+            return mediaDirectory;
+        }
+        if (!dir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
     public File newPhotoFile() {
-        ensureDirectory();
-        return new File(mediaDirectory, "CV60_" + timestamp() + ".jpg");
+        return new File(outputDirectory(), "CV60_" + timestamp() + ".jpg");
     }
 
     public File newVideoFile() {
-        ensureDirectory();
-        return new File(mediaDirectory, "CV60_" + timestamp() + ".mp4");
+        return new File(outputDirectory(), "CV60_" + timestamp() + ".mp4");
     }
 
     public File newRawVideoFile() {
-        ensureDirectory();
-        return new File(mediaDirectory, "CV60_" + timestamp() + ".h264");
+        return new File(outputDirectory(), "CV60_" + timestamp() + ".h264");
     }
 
     public File newTempFile(String suffix) {

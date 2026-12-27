@@ -8,6 +8,8 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.Locale;
 
 import ru.miacomsoft.cv60.AppSettings;
@@ -27,6 +29,8 @@ import ru.miacomsoft.cv60.sensors.PoseSnapshot;
  */
 public final class TourManager {
     private static final double TRANSITION_PITCH_DEG = -25.0;
+    private static final String MANIFEST_NAME = "tour.json";
+    private static final String TOUR_NAME_PATTERN = "yyyy-MM-dd_HH-mm-ss";
 
     private final File mediaDirectory;
     private final AppSettings settings;
@@ -36,6 +40,13 @@ public final class TourManager {
     private String mediaBaseUrl = "";
     private boolean active;
     private String tourId;
+    private String tourName;
+    private String description = "";
+    private File tourDirectory;
+    private String startFile = "";
+    private double startPitch;
+    private double startYaw;
+    private double startHfov = 100.0;
     private int index = -1;
     private File lastJpeg;
     private PoseSnapshot lastPose;
@@ -67,21 +78,62 @@ public final class TourManager {
         return index;
     }
 
-    public void startTour() {
-        active = true;
+    public static String defaultTourName() {
+        return new SimpleDateFormat(TOUR_NAME_PATTERN, Locale.US).format(new Date());
+    }
+
+    public void startTour() throws IOException, JSONException {
+        startTour(defaultTourName());
+    }
+
+    /**
+     * Начинает тур в подкаталоге основного выбранного каталога. Все снимки
+     * тура и их JSON-метаданные далее пишутся в этот подкаталог.
+     */
+    public synchronized void startTour(String requestedName)
+            throws IOException, JSONException {
+        String displayName = requestedName == null ? "" : requestedName.trim();
+        if (displayName.isEmpty()) {
+            displayName = defaultTourName();
+        }
+        File directory = uniqueDirectory(mediaDirectory, sanitizeDirectoryName(displayName));
+        if (!directory.exists() && !directory.mkdirs()) {
+            throw new IOException("Не удалось создать каталог тура: "
+                    + directory.getAbsolutePath());
+        }
+        tourDirectory = directory;
+        tourName = displayName;
         tourId = "tour_" + System.currentTimeMillis();
         index = -1;
         lastJpeg = null;
         lastPose = null;
         manifestCreatedAt = System.currentTimeMillis();
+        startFile = "";
+        startPitch = 0.0;
+        startYaw = 0.0;
+        startHfov = 100.0;
         removeJsonArray(manifestScenes);
         removeJsonArray(manifestLinks);
+        active = true;
+        writeManifest();
     }
 
     public void stopTour() {
         active = false;
         lastJpeg = null;
         lastPose = null;
+        try {
+            writeManifest();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public File getTourDirectory() {
+        return tourDirectory;
+    }
+
+    public String getTourName() {
+        return tourName;
     }
 
     /**
@@ -99,6 +151,10 @@ public final class TourManager {
         File currentJsonFile = MetadataStore.jsonFileFor(jpeg);
         JSONObject current = MetadataStore.readJson(currentJsonFile);
         if (lastJpeg == null) {
+            startFile = jpeg.getName();
+            startPitch = current.optDouble("pitchCam", 0.0);
+            startYaw = current.optDouble("yawCam", 0.0);
+            startHfov = 100.0;
             JSONObject tour = getOrCreateTour(current);
             tour.put("id", tourId);
             tour.put("index", currentIndex);
@@ -256,14 +312,9 @@ public final class TourManager {
     }
 
     private String panoramaUrl(String fileName) {
-        String encoded;
-        try {
-            encoded = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20");
-        } catch (Exception e) {
-            encoded = fileName;
-        }
-        String base = mediaBaseUrl.isEmpty() ? "files/" : mediaBaseUrl;
-        return base + encoded;
+        // Переходы внутри тура хранятся только как имена файлов: каталог тура
+        // можно скопировать целиком, и ссылки останутся рабочими.
+        return fileName;
     }
 
     private long nextHotspotId() {
@@ -304,18 +355,64 @@ public final class TourManager {
     }
 
     private void writeManifest() throws IOException, JSONException {
-        if (tourId == null) {
+        if (tourId == null || tourDirectory == null) {
             return;
         }
         JSONObject manifest = new JSONObject();
         manifest.put("id", tourId);
-        manifest.put("type", "tour");
+        manifest.put("type", "panorama_tour");
+        manifest.put("version", 1);
+        manifest.put("name", tourName == null ? "" : tourName);
+        manifest.put("title", tourName == null ? "" : tourName);
+        manifest.put("description", description == null ? "" : description);
+        manifest.put("comment", description == null ? "" : description);
         manifest.put("createdAt", PanoMetadata.iso(manifestCreatedAt));
         manifest.put("updatedAt", PanoMetadata.iso(System.currentTimeMillis()));
+        if (startFile != null && !startFile.isEmpty()) {
+            JSONObject start = new JSONObject();
+            start.put("panorama", startFile);
+            start.put("pitch", startPitch);
+            start.put("yaw", startYaw);
+            start.put("hfov", startHfov);
+            manifest.put("start", start);
+        }
         manifest.put("scenes", manifestScenes);
         manifest.put("links", manifestLinks);
-        File file = new File(mediaDirectory, tourId + ".json");
+        File file = new File(tourDirectory, MANIFEST_NAME);
         MetadataStore.writeText(file, PanoMetadata.toJson(manifest));
+    }
+
+    private static String sanitizeDirectoryName(String raw) {
+        String value = raw == null ? "" : raw.trim();
+        value = value.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+        while (value.endsWith(".") || value.endsWith(" ")) {
+            value = value.substring(0, value.length() - 1);
+        }
+        while (value.startsWith(".")) {
+            value = value.substring(1);
+        }
+        if (value.isEmpty() || ".".equals(value) || "..".equals(value)) {
+            value = "tour";
+        }
+        if (value.length() > 80) {
+            value = value.substring(0, 80).trim();
+        }
+        return value.isEmpty() ? "tour" : value;
+    }
+
+    private static File uniqueDirectory(File base, String name) {
+        File candidate = new File(base, name);
+        if (!candidate.exists()) {
+            return candidate;
+        }
+        int suffix = 2;
+        while (true) {
+            File next = new File(base, name + "_" + suffix);
+            if (!next.exists()) {
+                return next;
+            }
+            suffix++;
+        }
     }
 
     private static void removeJsonArray(JSONArray array) {

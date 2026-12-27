@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Panorama Player</title>
+    <link rel="stylesheet" href="lib/app/view.css"/>
+    <link rel="stylesheet" href="lib/Pannellum2_5_6/pannellum.css">
+    <script>
+        // Проект тура, его каталог или JSON открываются новым механизмом
+        // (стартовая панорама + относительные переходы). Обычный photo=...
+        // с JPEG продолжает работать через panorama_player.js.
+        (function () {
+            var params = new URLSearchParams(window.location.search);
+            var photo = params.get('photo') || '';
+            if (params.get('project') || params.get('tour') || params.get('manifest')
+                    || params.get('json') || params.get('start')
+                    || /\.json$/i.test(photo)) {
+                window.location.replace('index.html?' + params.toString());
+            }
+        })();
+    </script>
+</head>
+<body>
+    <div id="canvas" role="main" aria-label="Panorama viewer"></div>
+    <script src="lib/Pannellum2_5_6/pannellum.js"></script>
+    <script src="lib/Pannellum2_5_6/libpannellum.js"></script>
+    <script src="lib/Pannellum2_5_6/panorama_player.js?v=2" defer></script>
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            window.panoramaPlayer = new PanoramaPlayer('canvas', 'https://raw.githubusercontent.com/MyasnikovIA/Pano360/main/img/Tailand_2024/Phuket/PIC_20240606_110636.jpg');
+        });
+    </script>
+</body>
+</html>
