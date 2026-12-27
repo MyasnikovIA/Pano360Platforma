@@ -35,7 +35,7 @@ public final class AgentPreferences {
     private static final String K_AUTO_APPROVE    = "auto_approve";
     private static final String K_LAST_SESSION    = "last_session";
 
-    private static final int DEFAULT_RELAY_PORT      = 7000;
+    private static final int DEFAULT_RELAY_PORT      = 8000;
     private static final int DEFAULT_LOCAL_ADBD_PORT = 5555;
 
     private final SharedPreferences prefs;
@@ -62,7 +62,13 @@ public final class AgentPreferences {
     }
 
     public int getRelayPort() {
-        return prefs.getInt(K_PORT, DEFAULT_RELAY_PORT);
+        int port = prefs.getInt(K_PORT, DEFAULT_RELAY_PORT);
+        // 7000 — старый отдельный порт relay; теперь relay живёт на порту управления.
+        if (port == 7000) {
+            port = DEFAULT_RELAY_PORT;
+            prefs.edit().putInt(K_PORT, port).apply();
+        }
+        return port;
     }
 
     public void setRelayPort(int v) {

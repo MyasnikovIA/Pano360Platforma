@@ -14,6 +14,8 @@ import ru.miacomsoft.parorama.files.FileCommanderPanel;
 import javax.swing.*;
 import java.awt.*;
 import java.awt.datatransfer.StringSelection;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
@@ -262,6 +264,13 @@ public final class ClientFrame extends JFrame {
 
         seedScrcpyConfig();
         scrcpyPanel = new ScrcpyPanel(() -> "");
+        serverField.addActionListener(e -> syncScrcpyRelayEndpoint());
+        serverField.addFocusListener(new FocusAdapter() {
+            @Override
+            public void focusLost(FocusEvent e) {
+                syncScrcpyRelayEndpoint();
+            }
+        });
         fileCommander.setScrcpyPanel(scrcpyPanel);
         fileCommander.setAppContext(() -> serverUrl(), () -> currentDevice, () -> token);
         JTabbedPane mainTabs = new JTabbedPane();
@@ -293,22 +302,34 @@ public final class ClientFrame extends JFrame {
 
     private void seedScrcpyConfig() {
         Config config = Config.load();
-        if (!config.isConfigured()) {
-            try {
-                URI uri = URI.create(serverUrl());
-                if (uri.getHost() != null) {
-                    config.setRelayHost(uri.getHost());
-                }
-                config.setRelayPort(7000);
+        try {
+            URI uri = URI.create(serverUrl());
+            String serverHost = uri.getHost();
+            int controlPort = uri.getPort() > 0 ? uri.getPort()
+                    : ("https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80);
+            boolean changed = false;
+            // Relay — часть сервера, поэтому всегда берём адрес и порт
+            // управления из адреса сервера. Это же исправляет старый 7000.
+            if (serverHost != null
+                    && (!serverHost.equals(config.getRelayHost())
+                    || config.getRelayPort() != controlPort)) {
+                config.setRelayHost(serverHost);
+                config.setRelayPort(controlPort);
+                changed = true;
+            }
+            if (!config.isConfigured()) {
                 config.setClientName("HuaweiClient");
                 config.setClientPassword("client");
                 String scrcpyPath = "C:\\scrcpy-win64-v3.3.4\\scrcpy.exe";
                 if (new java.io.File(scrcpyPath).isFile()) {
                     config.setScrcpyPath(scrcpyPath);
                 }
-                config.save();
-            } catch (Exception ignored) {
+                changed = true;
             }
+            if (changed) {
+                config.save();
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -354,6 +375,24 @@ public final class ClientFrame extends JFrame {
             value = value.substring(0, value.length() - 1);
         }
         return value;
+    }
+
+    private void syncScrcpyRelayEndpoint() {
+        ScrcpyPanel panel = scrcpyPanel;
+        if (panel == null) {
+            return;
+        }
+        try {
+            URI uri = URI.create(serverUrl());
+            String host = uri.getHost();
+            if (host == null || host.trim().isEmpty()) {
+                return;
+            }
+            int port = uri.getPort() > 0 ? uri.getPort()
+                    : ("https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80);
+            panel.updateRelayEndpoint(host, port);
+        } catch (Exception ignored) {
+        }
     }
 
     private void refreshDevices(boolean showErrors) {
@@ -674,7 +713,8 @@ public final class ClientFrame extends JFrame {
             JSONObject result = new JSONObject(response.body());
             if (response.statusCode() == 200 && result.optBoolean("ok")) {
                 String newToken = result.optString("token", "");
-                int newStreamPort = result.optInt("streamPort", -1);
+                int newStreamPort = result.optInt("videoPort",
+                        result.optInt("streamPort", -1));
                 SwingUtilities.invokeLater(() -> {
                     authRunning.set(false);
                     token = newToken;
@@ -937,6 +977,10 @@ public final class ClientFrame extends JFrame {
         return 8000;
     }
 
+    private int currentVideoPort(int fallback) {
+        return streamPort > 0 ? streamPort : fallback;
+    }
+
     private String currentLinkPassword() {
         String known = sessionPasswords.get(serverUrl() + "|" + currentDevice);
         if (known == null) {
@@ -972,16 +1016,19 @@ public final class ClientFrame extends JFrame {
 
     private List<LinkEntry> connectionLinks(String device, String host, int port,
                                             String password) {
-        return connectionLinks(device, host, port, password, preferredWebPort());
+        return connectionLinks(device, host, port, currentVideoPort(port), password,
+                preferredWebPort());
     }
 
     private List<LinkEntry> connectionLinks(String device, String host, int port,
-                                            String password, int webPort) {
+                                            int videoPort, String password, int webPort) {
         List<LinkEntry> result = new ArrayList<>();
         String userInfo = encodePath(device) + ":" + encodePath(password);
         String path = "/live/" + encodePath(device);
-        String withUser = "http://" + userInfo + "@" + host + ":" + port + path;
-        String withoutUser = "http://" + host + ":" + port + path;
+        // /live-потоки теперь отдаются на видео-порту; HTTP API и web-прокси
+        // остаются на порту управления.
+        String withUser = "http://" + userInfo + "@" + host + ":" + videoPort + path;
+        String withoutUser = "http://" + host + ":" + videoPort + path;
         String base64 = Base64.getEncoder().encodeToString(
                 (device + ":" + password).getBytes(StandardCharsets.UTF_8));
         String auth = encodeQuery(base64);
@@ -1006,16 +1053,18 @@ public final class ClientFrame extends JFrame {
     }
 
     private String buildVlcLinks(String device, String host, int port, String password) {
-        return buildVlcLinks(device, host, port, password, preferredWebPort());
+        return buildVlcLinks(device, host, port, currentVideoPort(port), password,
+                preferredWebPort());
     }
 
-    private String buildVlcLinks(String device, String host, int port, String password,
-                                 int webPort) {
+    private String buildVlcLinks(String device, String host, int port, int videoPort,
+                                 String password, int webPort) {
         StringBuilder text = new StringBuilder();
         text.append("Устройство: ").append(device).append('\n')
-                .append("Сервер: http://").append(host).append(':').append(port)
+                .append("Управление/HTTP: http://").append(host).append(':').append(port)
+                .append("\nВидео-порт: ").append(videoPort)
                 .append("\n\n");
-        for (LinkEntry entry : connectionLinks(device, host, port, password, webPort)) {
+        for (LinkEntry entry : connectionLinks(device, host, port, videoPort, password, webPort)) {
             text.append(entry.label).append('\n').append(entry.url).append("\n\n");
         }
         return text.toString();
@@ -1088,6 +1137,7 @@ public final class ClientFrame extends JFrame {
 
         JTextField hostField = new JTextField(host, 18);
         JTextField portField = new JTextField(String.valueOf(port), 5);
+        JTextField videoPortField = new JTextField(String.valueOf(currentVideoPort(port)), 5);
         JTextField passwordField = new JTextField(known, 48);
         JTextField webPortField = new JTextField(String.valueOf(preferredWebPort()), 5);
         gc.gridx = 0;
@@ -1095,9 +1145,13 @@ public final class ClientFrame extends JFrame {
         gc.gridx = 1;
         top.add(hostField, gc);
         gc.gridx = 2;
-        top.add(new JLabel("Порт:"), gc);
+        top.add(new JLabel("Порт управления:"), gc);
         gc.gridx = 3;
         top.add(portField, gc);
+        gc.gridx = 4;
+        top.add(new JLabel("Видео-порт:"), gc);
+        gc.gridx = 5;
+        top.add(videoPortField, gc);
 
         gc.gridy++;
         gc.gridx = 0;
@@ -1157,11 +1211,20 @@ public final class ClientFrame extends JFrame {
             } catch (Exception e) {
                 httpPort = 8000;
             }
+            int videoPort;
+            try {
+                videoPort = Integer.parseInt(videoPortField.getText().trim());
+            } catch (Exception e) {
+                videoPort = currentVideoPort(httpPort);
+            }
+            if (videoPort < 1 || videoPort > 65535) {
+                videoPort = currentVideoPort(httpPort);
+            }
             if (h.isEmpty()) {
                 h = "127.0.0.1";
             }
-            List<LinkEntry> links = connectionLinks(currentDevice, h, httpPort, password,
-                    webPort);
+            List<LinkEntry> links = connectionLinks(currentDevice, h, httpPort, videoPort,
+                    password, webPort);
             rowsPanel.removeAll();
             for (LinkEntry entry : links) {
                 JPanel row = new JPanel(new BorderLayout(4, 4));
@@ -1185,8 +1248,8 @@ public final class ClientFrame extends JFrame {
             rowsPanel.add(Box.createVerticalStrut(4));
             rowsPanel.revalidate();
             rowsPanel.repaint();
-            vlcLinksArea.setText(buildVlcLinks(currentDevice, h, httpPort, password,
-                    webPort));
+            vlcLinksArea.setText(buildVlcLinks(currentDevice, h, httpPort, videoPort,
+                    password, webPort));
             vlcLinksArea.setCaretPosition(0);
         };
         generate.run();

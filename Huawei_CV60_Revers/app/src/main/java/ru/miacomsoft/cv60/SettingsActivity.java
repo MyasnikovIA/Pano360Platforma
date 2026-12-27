@@ -42,8 +42,6 @@ public final class SettingsActivity extends android.app.Activity {
     private CheckBox networkControlCheck;
     private Button usbAutoApproveButton;
     private CheckBox scrcpyAutoApproveCheck;
-    private EditText scrcpyRelayHostEdit;
-    private EditText scrcpyRelayPortEdit;
     private EditText scrcpyLocalAdbdEdit;
     private TextView scrcpyStatusView;
     private EditText deviceNameEdit;
@@ -51,8 +49,6 @@ public final class SettingsActivity extends android.app.Activity {
     private EditText stepLengthEdit;
     private EditText videoHostEdit;
     private EditText videoPortEdit;
-    private EditText telemetryHostEdit;
-    private EditText telemetryPortEdit;
     private EditText commandUrlEdit;
     private EditText yawOffsetEdit;
     private TextView storageTargetView;
@@ -150,11 +146,6 @@ public final class SettingsActivity extends android.app.Activity {
                         + "подтверждении USB, в том числе в удалённой установке.");
 
         addTitle(content, "Scrcpy (удалённое управление)");
-        scrcpyRelayHostEdit = addEdit(content, "Scrcpy relay: адрес сервера",
-                settings.scrcpyRelayHost, InputType.TYPE_CLASS_TEXT
-                        | InputType.TYPE_TEXT_VARIATION_URI);
-        scrcpyRelayPortEdit = addEdit(content, "Scrcpy relay: порт",
-                String.valueOf(settings.scrcpyRelayPort), InputType.TYPE_CLASS_NUMBER);
         scrcpyLocalAdbdEdit = addEdit(content, "Локальный порт adbd (обычно 5555)",
                 String.valueOf(settings.scrcpyLocalAdbdPort), InputType.TYPE_CLASS_NUMBER);
         scrcpyAutoApproveCheck = addCheck(content,
@@ -166,8 +157,9 @@ public final class SettingsActivity extends android.app.Activity {
         battery.setOnClickListener(v -> requestIgnoreBatteryOptimization());
         scrcpyStatusView = addText(content, "Scrcpy-агент: не запущен");
         addHint(content,
-                "Сервер Huawei360 запускает relay на порту 7000. Для scrcpy демон adbd "
-                        + "должен слушать TCP-порт (обычно 5555). Кнопка выше пытается "
+                "Scrcpy relay работает на порту управления (том же, что HTTP/API и URL команд). "
+                        + "Для scrcpy демон adbd должен слушать локальный TCP-порт (обычно 5555). "
+                        + "Кнопка выше пытается "
                         + "включить его через root; без root откроются системные настройки "
                         + "отладки. Пароль и имя устройства берутся из настроек камеры.");
 
@@ -177,17 +169,15 @@ public final class SettingsActivity extends android.app.Activity {
                         | InputType.TYPE_TEXT_VARIATION_URI);
         videoPortEdit = addEdit(content, "Видео/звук: порт",
                 String.valueOf(settings.videoPort), InputType.TYPE_CLASS_NUMBER);
-        telemetryHostEdit = addEdit(content, "Телеметрия: адрес сервера",
-                settings.telemetryHost, InputType.TYPE_CLASS_TEXT
-                        | InputType.TYPE_TEXT_VARIATION_URI);
-        telemetryPortEdit = addEdit(content, "Телеметрия: порт",
-                String.valueOf(settings.telemetryPort), InputType.TYPE_CLASS_NUMBER);
-        commandUrlEdit = addEdit(content, "Команды: базовый URL (http://host:port)",
+        commandUrlEdit = addEdit(content, "Управление: базовый URL (http://host:port)",
                 settings.commandBaseUrl, InputType.TYPE_CLASS_TEXT
                         | InputType.TYPE_TEXT_VARIATION_URI);
         addHint(content,
-                "Видео/звук и телеметрия идут по TCP-потокам, команды — через HTTP "
-                        + "описаны в README. Пустой URL команд отключает только канал команд.");
+                "Сервер использует два порта: видео/звук — на videoHost:videoPort, "
+                        + "а команды, телеметрия и Scrcpy relay — на порту из URL команд. "
+                        + "Если URL команд пуст, для видео-сервера используется "
+                        + "http://<адрес видео>:8000. Пустой URL отключает только канал "
+                        + "команд и телеметрию.");
 
         Button save = new Button(this);
         save.setText("СОХРАНИТЬ");
@@ -219,12 +209,8 @@ public final class SettingsActivity extends android.app.Activity {
         stepLengthEdit.setText(String.format(Locale.US, "%.2f", settings.stepLengthMeters));
         videoHostEdit.setText(settings.videoHost);
         videoPortEdit.setText(String.valueOf(settings.videoPort));
-        telemetryHostEdit.setText(settings.telemetryHost);
-        telemetryPortEdit.setText(String.valueOf(settings.telemetryPort));
         commandUrlEdit.setText(settings.commandBaseUrl);
         yawOffsetEdit.setText(String.format(Locale.US, "%.2f", settings.panoramaYawOffsetDeg));
-        scrcpyRelayHostEdit.setText(settings.scrcpyRelayHost);
-        scrcpyRelayPortEdit.setText(String.valueOf(settings.scrcpyRelayPort));
         scrcpyLocalAdbdEdit.setText(String.valueOf(settings.scrcpyLocalAdbdPort));
         updateStorageTarget();
     }
@@ -267,27 +253,29 @@ public final class SettingsActivity extends android.app.Activity {
         if (videoPort < 0) {
             return;
         }
-        int telemetryPort = parsePort(telemetryPortEdit, "Порт телеметрии");
-        if (telemetryPort < 0) {
-            return;
-        }
 
         String videoHost = videoHostEdit.getText().toString().trim();
-        String telemetryHost = telemetryHostEdit.getText().toString().trim();
         String commandUrl = commandUrlEdit.getText().toString().trim();
         String password = devicePasswordEdit.getText().toString();
         boolean remote = remoteClientCheck.isChecked();
         boolean networkControl = networkControlCheck.isChecked();
-        String relayHost = scrcpyRelayHostEdit.getText().toString().trim();
-        if (networkControl && relayHost.isEmpty()) {
-            relayHost = videoHost;
-        }
-        if (networkControl && relayHost.isEmpty()) {
-            toast("Для удалённого управления укажите Scrcpy relay: адрес сервера");
+        if (remote && videoHost.isEmpty()) {
+            toast("Для клиента сервера укажите адрес видео/звука");
             return;
         }
-        int relayPort = parsePort(scrcpyRelayPortEdit, "Порт Scrcpy relay");
-        if (relayPort < 0) {
+        String effectiveCommandUrl = commandUrl;
+        if (effectiveCommandUrl.isEmpty() && (remote || networkControl)
+                && !videoHost.isEmpty()) {
+            effectiveCommandUrl = "http://" + videoHost + ":8000";
+        }
+        if (networkControl && effectiveCommandUrl.isEmpty()) {
+            toast("Для удалённого управления укажите URL управления (http://host:port)");
+            return;
+        }
+        if (!effectiveCommandUrl.isEmpty()
+                && !effectiveCommandUrl.startsWith("http://")
+                && !effectiveCommandUrl.startsWith("https://")) {
+            toast("URL команд должен начинаться с http:// или https://");
             return;
         }
         int localAdbdPort = parsePort(scrcpyLocalAdbdEdit, "Локальный порт adbd");
@@ -295,15 +283,6 @@ public final class SettingsActivity extends android.app.Activity {
             return;
         }
         boolean autoApprove = scrcpyAutoApproveCheck.isChecked();
-        if (remote && (videoHost.isEmpty() || telemetryHost.isEmpty())) {
-            toast("Для клиента сервера укажите адреса видео/звука и телеметрии");
-            return;
-        }
-        if (!commandUrl.isEmpty() && !commandUrl.startsWith("http://")
-                && !commandUrl.startsWith("https://")) {
-            toast("URL команд должен начинаться с http:// или https://");
-            return;
-        }
 
         SharedPreferences.Editor editor = getSharedPreferences(AppSettings.PREFS,
                 MODE_PRIVATE).edit();
@@ -317,14 +296,10 @@ public final class SettingsActivity extends android.app.Activity {
         editor.putBoolean(AppSettings.KEY_REMOTE_CLIENT, remoteClientCheck.isChecked());
         editor.putString(AppSettings.KEY_VIDEO_HOST, videoHost);
         editor.putInt(AppSettings.KEY_VIDEO_PORT, videoPort);
-        editor.putString(AppSettings.KEY_TELEMETRY_HOST, telemetryHost);
-        editor.putInt(AppSettings.KEY_TELEMETRY_PORT, telemetryPort);
         editor.putString(AppSettings.KEY_COMMAND_URL, commandUrl);
         editor.putString(AppSettings.KEY_DEVICE_PASSWORD, password);
         editor.putBoolean(AppSettings.KEY_DEVICE_PASSWORD_SET, true);
         editor.putBoolean(AppSettings.KEY_NETWORK_CONTROL, networkControlCheck.isChecked());
-        editor.putString(AppSettings.KEY_SCRCPY_RELAY_HOST, relayHost);
-        editor.putInt(AppSettings.KEY_SCRCPY_RELAY_PORT, relayPort);
         editor.putInt(AppSettings.KEY_SCRCPY_LOCAL_ADBD_PORT, localAdbdPort);
         editor.putBoolean(AppSettings.KEY_SCRCPY_AUTO_APPROVE, autoApprove);
         editor.putString(AppSettings.KEY_STORAGE_MODE,
@@ -333,9 +308,10 @@ public final class SettingsActivity extends android.app.Activity {
         editor.putString(AppSettings.KEY_STORAGE_URI,
                 pendingStorageUri == null ? "" : pendingStorageUri);
         editor.apply();
+        AppSettings updated = AppSettings.load(this);
         AgentPreferences agent = AgentPreferences.of(this);
-        agent.setRelayHost(relayHost);
-        agent.setRelayPort(relayPort);
+        agent.setRelayHost(updated.scrcpyRelayHost);
+        agent.setRelayPort(updated.scrcpyRelayPort);
         agent.setDeviceName(deviceName);
         agent.setDevicePassword(password);
         agent.setLocalAdbdPort(localAdbdPort);

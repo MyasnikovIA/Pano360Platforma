@@ -8,8 +8,11 @@ package ru.miacomsoft.scrcpy.server;
  */
 public class ServerConfig {
 
-    /** Порт, на котором слушает relay. По умолчанию 7000. */
-    private int port = 7000;
+    /**
+     * Внутренний loopback-порт relay. 0 — выбрать свободный порт;
+     * внешний доступ идёт через порт управления сервера.
+     */
+    private int port = 0;
 
     /** Адрес привязки. {@code 0.0.0.0} — слушать на всех интерфейсах. */
     private String bindAddress = "0.0.0.0";

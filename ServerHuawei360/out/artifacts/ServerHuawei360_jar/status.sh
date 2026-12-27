@@ -17,6 +17,6 @@ fi
 systemctl --no-pager --full status "$SERVICE" || true
 if systemctl is-active --quiet "$SERVICE"; then
     echo
-    echo "HTTP-порт: $HTTP_PORT"
+    echo "Порты: управление $HTTP_PORT, видео $VIDEO_PORT"
     echo "Логи:      journalctl -u $SERVICE -f"
 fi

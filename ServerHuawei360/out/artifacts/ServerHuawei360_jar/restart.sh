@@ -26,7 +26,7 @@ fi
 systemctl restart "$SERVICE" || true
 sleep 1
 if systemctl is-active --quiet "$SERVICE"; then
-    echo "Сервер перезапущен. Служба: $SERVICE, HTTP-порт: $HTTP_PORT."
+    echo "Сервер перезапущен. Служба: $SERVICE, порты: управление $HTTP_PORT, видео $VIDEO_PORT."
 else
     echo "Служба не активна после перезапуска. Проверьте журнал:" >&2
     echo "  journalctl -u $SERVICE -n 80 --no-pager" >&2

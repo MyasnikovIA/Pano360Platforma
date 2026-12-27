@@ -29,8 +29,6 @@ public class SettingsDialog extends JDialog {
 
     private final Config config;
 
-    private final JTextField hostField = new JTextField(24);
-    private final JSpinner portSpinner = new JSpinner(new SpinnerNumberModel(7000, 1, 65535, 1));
     private final JTextField clientNameField = new JTextField(24);
     private final JPasswordField clientPasswordField = new JPasswordField(24);
     private final JSpinner localPortSpinner = new JSpinner(new SpinnerNumberModel(5038, 1024, 65535, 1));
@@ -68,8 +66,11 @@ public class SettingsDialog extends JDialog {
         c.fill = GridBagConstraints.HORIZONTAL;
 
         int row = 0;
-        addRow(form, c, row++, "Relay-сервер (хост):", hostField);
-        addRow(form, c, row++, "Relay-сервер (порт):", portSpinner);
+        String relayText = config.getRelayHost() == null || config.getRelayHost().isBlank()
+                ? "не задан (укажите адрес сервера в главном окне)"
+                : config.getRelayHost() + ":" + config.getRelayPort()
+                + " (берётся из адреса сервера)";
+        addRow(form, c, row++, "Relay-сервер:", new JLabel(relayText));
         addRow(form, c, row++, "Имя Windows-клиента:", clientNameField);
         addRow(form, c, row++, "Пароль Windows-клиента:", clientPasswordField);
         addRow(form, c, row++, "Локальный порт ADB:", localPortSpinner);
@@ -123,8 +124,6 @@ public class SettingsDialog extends JDialog {
     // ------------------------------------------------------------------
 
     private void loadFromConfig() {
-        hostField.setText(config.getRelayHost());
-        portSpinner.setValue(config.getRelayPort());
         clientNameField.setText(config.getClientName());
         clientPasswordField.setText(config.getClientPassword());
         localPortSpinner.setValue(config.getLocalPort());
@@ -133,18 +132,12 @@ public class SettingsDialog extends JDialog {
     }
 
     private void onSave() {
-        String host = hostField.getText().trim();
-        int port = ((Number) portSpinner.getValue()).intValue();
         String name = clientNameField.getText().trim();
         String pass = new String(clientPasswordField.getPassword());
         int localPort = ((Number) localPortSpinner.getValue()).intValue();
         String scrcpy = scrcpyPathField.getText().trim();
         String scrcpyArgs = scrcpyArgsField.getText().trim();
 
-        if (host.isEmpty()) {
-            warn("Укажите адрес relay-сервера.");
-            return;
-        }
         if (name.isEmpty()) {
             warn("Укажите имя Windows-клиента.");
             return;
@@ -157,8 +150,6 @@ public class SettingsDialog extends JDialog {
             scrcpy = "scrcpy"; // предполагаем, что в PATH
         }
 
-        config.setRelayHost(host);
-        config.setRelayPort(port);
         config.setClientName(name);
         config.setClientPassword(pass);
         config.setLocalPort(localPort);

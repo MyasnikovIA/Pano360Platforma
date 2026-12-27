@@ -184,6 +184,16 @@ public final class RelayServer {
         t.start();
     }
 
+    /**
+     * Фактический локальный порт, на котором слушает relay. Нужен, когда
+     * сервер запускает relay на loopback-порту 0 и выставляет один внешний
+     * порт управления (HTTP + relay) через мультиплексор.
+     */
+    public int getLocalPort() {
+        ServerSocket ss = this.serverSocket;
+        return ss == null ? -1 : ss.getLocalPort();
+    }
+
     public void stop() {
         if (!running) return;
         running = false;

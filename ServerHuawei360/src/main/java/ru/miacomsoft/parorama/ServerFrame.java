@@ -28,7 +28,7 @@ public final class ServerFrame extends JFrame {
     private final List<JButton> commandButtons = new ArrayList<>();
     private boolean commandRunning;
 
-    public ServerFrame(CameraServer server, int relayPort, Runnable onShutdown) {
+    public ServerFrame(CameraServer server, Runnable onShutdown) {
         super("Huawei360 Server");
         this.server = server;
         this.onShutdown = onShutdown;
@@ -36,11 +36,9 @@ public final class ServerFrame extends JFrame {
         setSize(1180, 760);
         setLocationRelativeTo(null);
 
-        JLabel header = new JLabel("  HTTP " + server.getHttpPort()
+        JLabel header = new JLabel("  Управление (HTTP/API/телеметрия/Scrcpy relay) "
+                + server.getControlPort()
                 + "   |   видео/звук " + server.getVideoPort()
-                + "   |   телеметрия " + server.getTelemetryPort()
-                + "   |   поток клиентам " + server.getStreamPort()
-                + "   |   Scrcpy relay " + relayPort
                 + "   |   файлы " + server.getUploadsDir().getAbsolutePath());
         header.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
         add(header, BorderLayout.NORTH);

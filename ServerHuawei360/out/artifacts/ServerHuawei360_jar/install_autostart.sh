@@ -162,7 +162,7 @@ echo "Служба:        $SERVICE_NAME.service"
 echo "Пользователь:  $RUN_USER"
 echo "Java:          $JAVA"
 echo "Данные:        $DATA_DIR"
-echo "HTTP-порт:     $HTTP_PORT"
+echo "Порты:         управление $HTTP_PORT, видео $VIDEO_PORT"
 if [ -n "$IP" ]; then
     echo "Веб-интерфейс: http://$IP:$HTTP_PORT/"
 fi

@@ -25,7 +25,7 @@ public final class Config {
 
     // ---------- общие настройки ----------
     private String relayHost = "";
-    private int relayPort = 7000;
+    private int relayPort = 8000;
     private String clientName = "";
     private String clientPassword = "";
     private int localPort = 5038;
@@ -48,7 +48,7 @@ public final class Config {
                 String text = Files.readString(CONFIG_FILE, StandardCharsets.UTF_8);
                 JSONObject o = new JSONObject(text);
                 cfg.relayHost = o.optString("relayHost", "");
-                cfg.relayPort = o.optInt("relayPort", 7000);
+                cfg.relayPort = o.optInt("relayPort", 8000);
                 cfg.clientName = o.optString("clientName", "");
                 cfg.clientPassword = o.optString("clientPassword", "");
                 cfg.localPort = o.optInt("localPort", 5038);

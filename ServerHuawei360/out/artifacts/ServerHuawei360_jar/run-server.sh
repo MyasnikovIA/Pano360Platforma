@@ -55,7 +55,7 @@ if [ -z "$JAVA" ] || [ ! -x "$JAVA" ]; then
 fi
 
 # Проверка портов.
-for port in "$HTTP_PORT" "$VIDEO_PORT" "$TELEMETRY_PORT" "$STREAM_PORT" "$RELAY_PORT"; do
+for port in "$HTTP_PORT" "$VIDEO_PORT"; do
     case "$port" in
         ''|*[!0-9]*)
             echo "Некорректный порт в config.sh: $port" >&2
@@ -74,8 +74,5 @@ cd "$SCRIPT_DIR"
 exec "$JAVA" $JAVA_OPTS -jar "$JAR" \
     --http-port "$HTTP_PORT" \
     --video-port "$VIDEO_PORT" \
-    --telemetry-port "$TELEMETRY_PORT" \
-    --stream-port "$STREAM_PORT" \
-    --relay-port "$RELAY_PORT" \
     --data-dir "$DATA_DIR" \
     --no-gui

@@ -47,11 +47,12 @@ import java.util.concurrent.TimeoutException;
 /**
  * Central relay for Huawei CV60 cameras.
  *
- * <p>The Android clients use the existing cv60-stream-v1/v1 device protocol:
- * raw video+audio on the video port, JSON telemetry on the telemetry port and
- * the HTTP command/upload API.  Desktop clients use /api/client/*; their
- * passwords are checked by sending a verify_password command to the camera,
- * so the server never persists or knows the device password.</p>
+ * <p>Сервер слушает два внешних порта. Видео-порт принимает
+ * cv60-stream-v1 (raw video+audio) и отдаёт клиентские потоки
+ * video.h264/audio.aac. Порт управления обслуживает HTTP command/upload API,
+ * телеметрию (JSON POST) и Scrcpy relay. Desktop clients use /api/client/*;
+ * their passwords are checked by sending a verify_password command to the
+ * camera, so the server never persists or knows the device password.</p>
  */
 public final class CameraServer {
     private static final long CAMERA_STALE_MS = 15_000L;
@@ -214,7 +215,6 @@ public final class CameraServer {
         final String name;
         volatile String token = "";
         volatile Socket videoSocket;
-        volatile Socket telemetrySocket;
         volatile int width;
         volatile int height;
         volatile int fps = 25;
@@ -235,7 +235,7 @@ public final class CameraServer {
         }
 
         boolean isOnline() {
-            return videoSocket != null || telemetrySocket != null;
+            return videoSocket != null;
         }
 
         Command enqueue(String type, JSONObject params, boolean internal, boolean first) {
@@ -298,10 +298,9 @@ public final class CameraServer {
 
     private final File dataDir;
     private final File uploadsDir;
-    private final int httpPort;
+    private final int controlPort;
     private final int videoPort;
-    private final int telemetryPort;
-    private final int streamPort;
+    private final int relayInternalPort;
     private final Map<String, DeviceState> devices = new ConcurrentHashMap<>();
     private final Map<String, ClientSession> clientSessions = new ConcurrentHashMap<>();
     private final WebProxy webProxy = new WebProxy();
@@ -313,17 +312,19 @@ public final class CameraServer {
     private volatile boolean running;
     private HttpServer httpServer;
     private ServerSocket videoServerSocket;
-    private ServerSocket telemetryServerSocket;
     private ServerSocket streamServerSocket;
+    private TcpMux controlMux;
+    private TcpMux videoMux;
+    private int internalHttpPort;
+    private int internalVideoPort;
+    private int internalStreamPort;
 
-    public CameraServer(File dataDir, int httpPort, int videoPort, int telemetryPort,
-                        int streamPort) {
+    public CameraServer(File dataDir, int controlPort, int videoPort, int relayInternalPort) {
         this.dataDir = dataDir;
         this.uploadsDir = new File(dataDir, "uploads");
-        this.httpPort = httpPort;
+        this.controlPort = controlPort;
         this.videoPort = videoPort;
-        this.telemetryPort = telemetryPort;
-        this.streamPort = streamPort;
+        this.relayInternalPort = relayInternalPort;
         //noinspection ResultOfMethodCallIgnored
         this.uploadsDir.mkdirs();
     }
@@ -332,20 +333,20 @@ public final class CameraServer {
         webProxy.setRelayServer(relay);
     }
 
+    public int getControlPort() {
+        return controlPort;
+    }
+
     public int getHttpPort() {
-        return httpPort;
+        return controlPort;
     }
 
     public int getVideoPort() {
         return videoPort;
     }
 
-    public int getTelemetryPort() {
-        return telemetryPort;
-    }
-
     public int getStreamPort() {
-        return streamPort;
+        return videoPort;
     }
 
     public File getDataDir() {
@@ -361,26 +362,81 @@ public final class CameraServer {
             return;
         }
         running = true;
-        httpServer = HttpServer.create(new InetSocketAddress(httpPort), 0);
-        httpServer.createContext("/", this::handleHttp);
-        httpServer.setExecutor(executor);
-        httpServer.start();
+        try {
+            httpServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            httpServer.createContext("/", this::handleHttp);
+            httpServer.setExecutor(executor);
+            httpServer.start();
+            internalHttpPort = httpServer.getAddress().getPort();
 
-        videoServerSocket = new ServerSocket();
-        videoServerSocket.setReuseAddress(true);
-        videoServerSocket.bind(new InetSocketAddress(videoPort));
-        telemetryServerSocket = new ServerSocket();
-        telemetryServerSocket.setReuseAddress(true);
-        telemetryServerSocket.bind(new InetSocketAddress(telemetryPort));
-        streamServerSocket = new ServerSocket();
-        streamServerSocket.setReuseAddress(true);
-        streamServerSocket.bind(new InetSocketAddress(streamPort));
+            videoServerSocket = new ServerSocket();
+            videoServerSocket.setReuseAddress(true);
+            videoServerSocket.bind(new InetSocketAddress("127.0.0.1", 0));
+            internalVideoPort = videoServerSocket.getLocalPort();
+            streamServerSocket = new ServerSocket();
+            streamServerSocket.setReuseAddress(true);
+            streamServerSocket.bind(new InetSocketAddress("127.0.0.1", 0));
+            internalStreamPort = streamServerSocket.getLocalPort();
 
-        executor.execute(() -> acceptLoop(videoServerSocket, this::handleVideoConnection, "video"));
-        executor.execute(() -> acceptLoop(telemetryServerSocket, this::handleTelemetryConnection, "telemetry"));
-        executor.execute(() -> acceptLoop(streamServerSocket, this::handleStreamConnection, "stream"));
-        executor.execute(this::watchdogLoop);
-        log("Started HTTP " + httpPort + ", video " + videoPort + ", telemetry " + telemetryPort);
+            executor.execute(() -> acceptLoop(videoServerSocket, this::handleVideoConnection, "video"));
+            executor.execute(() -> acceptLoop(streamServerSocket, this::handleStreamConnection, "stream"));
+
+            // Один внешний видео-порт: JSON-рукопожатие камеры -> приём видео,
+            // HTTP-запрос потока клиента -> выдача video.h264/audio.aac,
+            // остальные HTTP-запросы (в том числе /live/) -> HTTP-обработчик.
+            videoMux = new TcpMux("video", videoPort,
+                    this::videoTargetPort,
+                    executor);
+            videoMux.start();
+
+            // Один внешний порт управления: HTTP/API -> HTTP-обработчик,
+            // JSON-протокол Scrcpy -> внутренний relay.
+            controlMux = new TcpMux("control", controlPort,
+                    line -> looksLikeJson(line) ? relayInternalPort : internalHttpPort,
+                    executor);
+            controlMux.start();
+
+            executor.execute(this::watchdogLoop);
+            log("Started control port " + controlPort
+                    + " (HTTP/API/telemetry/Scrcpy relay) and video port " + videoPort);
+        } catch (IOException | RuntimeException e) {
+            stop();
+            throw e;
+        }
+    }
+
+    private static boolean looksLikeJson(String line) {
+        return line != null && line.trim().startsWith("{");
+    }
+
+    private int videoTargetPort(String firstLine) {
+        if (looksLikeJson(firstLine)) {
+            return internalVideoPort;
+        }
+        if (isClientStreamRequest(firstLine)) {
+            return internalStreamPort;
+        }
+        return internalHttpPort;
+    }
+
+    private static boolean isClientStreamRequest(String line) {
+        if (line == null) {
+            return false;
+        }
+        String text = line.trim();
+        int methodEnd = text.indexOf(' ');
+        if (methodEnd <= 0) {
+            return false;
+        }
+        int pathEnd = text.indexOf(' ', methodEnd + 1);
+        String path = pathEnd > methodEnd
+                ? text.substring(methodEnd + 1, pathEnd)
+                : text.substring(methodEnd + 1);
+        int query = path.indexOf('?');
+        if (query >= 0) {
+            path = path.substring(0, query);
+        }
+        return path.startsWith("/api/client/devices/") && path.contains("/stream/");
     }
 
     private void watchdogLoop() {
@@ -399,10 +455,8 @@ public final class CameraServer {
                 log("Camera offline (no data " + (now - device.lastSeen) + " ms): "
                         + device.name);
                 closeQuietly(device.videoSocket);
-                closeQuietly(device.telemetrySocket);
                 synchronized (device) {
                     device.videoSocket = null;
-                    device.telemetrySocket = null;
                     device.audioSocketActive = false;
                 }
                 devices.remove(device.name, device);
@@ -414,15 +468,19 @@ public final class CameraServer {
 
     public synchronized void stop() {
         running = false;
+        if (controlMux != null) {
+            controlMux.close();
+        }
+        if (videoMux != null) {
+            videoMux.close();
+        }
         if (httpServer != null) {
             httpServer.stop(0);
         }
         closeQuietly(videoServerSocket);
-        closeQuietly(telemetryServerSocket);
         closeQuietly(streamServerSocket);
         for (DeviceState device : devices.values()) {
             closeQuietly(device.videoSocket);
-            closeQuietly(device.telemetrySocket);
             for (StreamSubscriber subscriber : device.videoSubscribers) {
                 subscriber.close();
             }
@@ -560,48 +618,6 @@ public final class CameraServer {
         }
     }
 
-    private void handleTelemetryConnection(Socket socket) {
-        DeviceState device = null;
-        try {
-            BufferedReader reader = new BufferedReader(new InputStreamReader(
-                    socket.getInputStream(), StandardCharsets.UTF_8));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (line.trim().isEmpty()) {
-                    continue;
-                }
-                JSONObject telemetry = new JSONObject(line);
-                String name = telemetry.optString("device", "").trim();
-                if (name.isEmpty()) {
-                    continue;
-                }
-                device = devices.computeIfAbsent(name, DeviceState::new);
-                synchronized (device) {
-                    Socket previous = device.telemetrySocket;
-                    device.telemetrySocket = socket;
-                    device.lastSeen = System.currentTimeMillis();
-                    if (previous != null && previous != socket) {
-                        closeQuietly(previous);
-                    }
-                }
-                device.telemetry = telemetry;
-            }
-        } catch (Exception e) {
-            if (running) {
-                log("Telemetry error: " + e.getMessage());
-            }
-        } finally {
-            if (device != null && device.telemetrySocket == socket) {
-                synchronized (device) {
-                    if (device.telemetrySocket == socket) {
-                        device.telemetrySocket = null;
-                    }
-                }
-            }
-            closeQuietly(socket);
-        }
-    }
-
     private void handleHttp(HttpExchange exchange) throws IOException {
         try {
             String method = exchange.getRequestMethod();
@@ -631,10 +647,14 @@ public final class CameraServer {
             if ("/".equals(path) || "/status".equals(path)) {
                 JSONObject status = new JSONObject();
                 status.put("server", "Huawei360");
-                status.put("httpPort", httpPort);
+                status.put("controlPort", controlPort);
+                status.put("httpPort", controlPort);
                 status.put("videoPort", videoPort);
-                status.put("telemetryPort", telemetryPort);
-                status.put("streamPort", streamPort);
+                // Алиасы для старых клиентов: телеметрия и relay теперь
+                // работают на порту управления, клиентский поток — на видео-порту.
+                status.put("telemetryPort", controlPort);
+                status.put("relayPort", controlPort);
+                status.put("streamPort", videoPort);
                 status.put("devices", getDeviceInfos().size());
                 sendJson(exchange, 200, status);
                 return;
@@ -808,6 +828,20 @@ public final class CameraServer {
             String id = decode(parts[2]);
             device.acceptStatus(id, status);
             sendJson(exchange, 200, new JSONObject().put("ok", true));
+            return;
+        }
+        // Телеметрия теперь идёт по тому же порту управления, что и HTTP API.
+        // Android-приложение отправляет её сюда (JSON) вместо отдельного TCP-порта.
+        if (parts.length == 2 && "telemetry".equals(parts[1])
+                && "POST".equalsIgnoreCase(method)) {
+            try {
+                JSONObject telemetry = new JSONObject(readBody(exchange));
+                device.telemetry = telemetry;
+                device.lastSeen = System.currentTimeMillis();
+                sendJson(exchange, 200, new JSONObject().put("ok", true));
+            } catch (Exception e) {
+                sendJson(exchange, 400, error("bad telemetry"));
+            }
             return;
         }
         if (parts.length == 2 && "upload".equals(parts[1])
@@ -1333,7 +1367,10 @@ public final class CameraServer {
         response.put("ok", true);
         response.put("token", token);
         response.put("device", name);
-        response.put("streamPort", streamPort);
+        response.put("controlPort", controlPort);
+        response.put("videoPort", videoPort);
+        response.put("relayPort", controlPort);
+        response.put("streamPort", videoPort);
         sendJson(exchange, 200, response);
     }
 

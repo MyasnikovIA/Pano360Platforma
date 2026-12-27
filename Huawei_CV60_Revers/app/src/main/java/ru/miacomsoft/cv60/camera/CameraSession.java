@@ -264,9 +264,9 @@ public final class CameraSession {
                         repository.getMediaDirectory(), this);
                 remoteLink = link;
                 link.start();
-                notifyMessage("Внешний сервер: " + settings.videoHost + ":"
-                        + settings.videoPort + " / " + settings.telemetryHost + ":"
-                        + settings.telemetryPort);
+                notifyMessage("Внешний сервер: видео " + settings.videoHost + ":"
+                        + settings.videoPort + " / управление "
+                        + settings.commandBaseUrl);
             }
 
             while (!stopRequested) {

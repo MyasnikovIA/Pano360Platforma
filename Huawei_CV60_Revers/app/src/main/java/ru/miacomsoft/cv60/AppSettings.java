@@ -7,6 +7,7 @@ import android.os.Environment;
 import android.provider.Settings;
 
 import java.io.File;
+import java.net.URI;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -30,8 +31,6 @@ public final class AppSettings {
     public static final String KEY_REMOTE_CLIENT = "remote_client_enabled";
     public static final String KEY_VIDEO_HOST = "video_host";
     public static final String KEY_VIDEO_PORT = "video_port";
-    public static final String KEY_TELEMETRY_HOST = "telemetry_host";
-    public static final String KEY_TELEMETRY_PORT = "telemetry_port";
     public static final String KEY_COMMAND_URL = "command_url";
     public static final String KEY_YAW_OFFSET = "panorama_yaw_offset";
     public static final String KEY_DEVICE_PASSWORD = "device_password";
@@ -57,8 +56,6 @@ public final class AppSettings {
     public final boolean remoteClientEnabled;
     public final String videoHost;
     public final int videoPort;
-    public final String telemetryHost;
-    public final int telemetryPort;
     public final String commandBaseUrl;
     /**
      * Calibration: world azimuth of the centre of the panorama minus the
@@ -80,8 +77,7 @@ public final class AppSettings {
     private AppSettings(boolean hideWatermark, boolean audioEnabled,
                         float stepLengthMeters, String deviceName, boolean autostart,
                         boolean localServerEnabled, boolean remoteClientEnabled,
-                        String videoHost, int videoPort, String telemetryHost,
-                        int telemetryPort, String commandBaseUrl,
+                        String videoHost, int videoPort, String commandBaseUrl,
                         float panoramaYawOffsetDeg, String devicePassword,
                         String deviceToken, boolean networkControl,
                         String storageMode, String storagePath, String storageUri,
@@ -96,10 +92,8 @@ public final class AppSettings {
         this.remoteClientEnabled = remoteClientEnabled;
         this.videoHost = videoHost;
         this.videoPort = videoPort;
-        this.telemetryHost = telemetryHost;
-        this.telemetryPort = telemetryPort;
         String effectiveCommandUrl = commandBaseUrl == null ? "" : commandBaseUrl.trim();
-        if (effectiveCommandUrl.isEmpty() && remoteClientEnabled
+        if (effectiveCommandUrl.isEmpty() && (remoteClientEnabled || networkControl)
                 && videoHost != null && !videoHost.trim().isEmpty()) {
             effectiveCommandUrl = "http://" + videoHost.trim() + ":8000";
         }
@@ -111,8 +105,26 @@ public final class AppSettings {
         this.storageMode = storageMode;
         this.storagePath = storagePath;
         this.storageUri = storageUri;
-        this.scrcpyRelayHost = scrcpyRelayHost;
-        this.scrcpyRelayPort = scrcpyRelayPort;
+        String effectiveRelayHost = scrcpyRelayHost == null ? "" : scrcpyRelayHost;
+        int effectiveRelayPort = scrcpyRelayPort;
+        if (!effectiveCommandUrl.isEmpty()) {
+            try {
+                URI uri = URI.create(effectiveCommandUrl);
+                if (uri.getHost() != null && !uri.getHost().trim().isEmpty()) {
+                    effectiveRelayHost = uri.getHost();
+                    effectiveRelayPort = uri.getPort() > 0 ? uri.getPort()
+                            : ("https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        // Старый отдельный relay-порт 7000 больше не существует:
+        // relay работает на том же порту, что и HTTP/управление.
+        if (effectiveRelayPort == 7000) {
+            effectiveRelayPort = 8000;
+        }
+        this.scrcpyRelayHost = effectiveRelayHost;
+        this.scrcpyRelayPort = effectiveRelayPort;
         this.scrcpyLocalAdbdPort = scrcpyLocalAdbdPort;
         this.scrcpyAutoApprove = scrcpyAutoApprove;
     }
@@ -136,6 +148,22 @@ public final class AppSettings {
                         .putBoolean(KEY_DEVICE_PASSWORD_SET, true)
                         .apply();
             }
+            boolean remote = prefs.getBoolean(KEY_REMOTE_CLIENT, false);
+            boolean network = prefs.getBoolean(KEY_NETWORK_CONTROL, false);
+            String videoHost = prefs.getString(KEY_VIDEO_HOST, "");
+            String commandUrl = prefs.getString(KEY_COMMAND_URL, "").trim();
+            // Управление, телеметрия и Scrcpy relay работают на одном порту.
+            if (commandUrl.isEmpty() && (remote || network)
+                    && !videoHost.trim().isEmpty()) {
+                commandUrl = "http://" + videoHost.trim() + ":8000";
+            }
+            // Миграция старых настроек, где задавался только Scrcpy relay.
+            if (commandUrl.isEmpty() && network) {
+                String legacyRelayHost = prefs.getString(KEY_SCRCPY_RELAY_HOST, "").trim();
+                if (!legacyRelayHost.isEmpty()) {
+                    commandUrl = "http://" + legacyRelayHost + ":8000";
+                }
+            }
             return new AppSettings(
                     prefs.getBoolean(KEY_HIDE_WATERMARK, true),
                     prefs.getBoolean(KEY_AUDIO_ENABLED, true),
@@ -143,22 +171,19 @@ public final class AppSettings {
                     prefs.getString(KEY_DEVICE_NAME, defaultDeviceName(context)),
                     prefs.getBoolean(KEY_AUTOSTART, false),
                     prefs.getBoolean(KEY_LOCAL_SERVER, true),
-                    prefs.getBoolean(KEY_REMOTE_CLIENT, false),
-                    prefs.getString(KEY_VIDEO_HOST, ""),
+                    remote,
+                    videoHost,
                     prefs.getInt(KEY_VIDEO_PORT, 9000),
-                    prefs.getString(KEY_TELEMETRY_HOST, ""),
-                    prefs.getInt(KEY_TELEMETRY_PORT, 9001),
-                    prefs.getString(KEY_COMMAND_URL, ""),
+                    commandUrl,
                     prefs.getFloat(KEY_YAW_OFFSET, 0.0f),
                     password,
                     token,
-                    prefs.getBoolean(KEY_NETWORK_CONTROL, false),
+                    network,
                     prefs.getString(KEY_STORAGE_MODE, STORAGE_DIRECT),
                     prefs.getString(KEY_STORAGE_PATH, defaultStorageDirectory().getAbsolutePath()),
                     prefs.getString(KEY_STORAGE_URI, ""),
-                    prefs.getString(KEY_SCRCPY_RELAY_HOST,
-                            prefs.getString(KEY_VIDEO_HOST, "")),
-                    prefs.getInt(KEY_SCRCPY_RELAY_PORT, 7000),
+                    prefs.getString(KEY_SCRCPY_RELAY_HOST, videoHost),
+                    prefs.getInt(KEY_SCRCPY_RELAY_PORT, 8000),
                     prefs.getInt(KEY_SCRCPY_LOCAL_ADBD_PORT, 5555),
                     prefs.getBoolean(KEY_SCRCPY_AUTO_APPROVE, true));
         }

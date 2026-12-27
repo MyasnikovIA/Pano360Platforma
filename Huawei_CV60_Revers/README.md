@@ -15,8 +15,9 @@ H.264-декодер, локальная запись, HTTP-сервер, веб
 
 * `ServerHuawei360/` — GUI-сервер-посредник: принимает поток и команды
   Android-камер, регистрирует устройства, проверяет пароль через саму камеру
-  и отдаёт клиентские потоки/файлы. На порту `7000` в том же процессе работает
-  перенесённый из ScrcpyProxy ретранслятор ADB/scrcpy;
+  и отдаёт клиентские потоки/файлы. Сервер использует два внешних порта:
+  видео-порт для видео/звука и порт управления для HTTP/API, телеметрии и
+  ретранслятора ADB/scrcpy;
 * `ClientHuawei360/` — GUI-клиент: список камер, пароль, встроенный
   видеоплеер VLC (видео + звук), команды, загрузка файлов и вкладка
   `Scrcpy (ADB)` в том же окне.
@@ -205,8 +206,8 @@ tour_<timestamp>.json           — устаревший плоский мани
 * уникальное имя устройства (по умолчанию генерируется из модели и
   `ANDROID_ID`);
 * адрес/порт видео+звука;
-* адрес/порт телеметрии (другой порт);
-* базовый URL канала команд (`http://host:port` или `https://...`);
+* базовый URL управления (`http://host:port`) — HTTP-команды, телеметрия и
+  Scrcpy relay работают на этом же порту;
 * пароль устройства (по умолчанию генерируется; используется для проверки
   прав клиента через сервер; пустой пароль отключает проверку);
 * включение внешнего клиента, локального сервера, звука, автозапуска;
@@ -255,9 +256,11 @@ Payload видео — H.264 Annex-B access unit; перед keyframe клиен
 Звук включается настройкой и разрешением микрофона; если микрофона/разрешения
 нет, видео продолжает передаваться без аудиопакетов.
 
-#### Телеметрия — TCP `telemetryHost:telemetryPort`
+#### Телеметрия — HTTP POST на порт управления (`commandBaseUrl`)
 
-JSON-строки (UTF-8, по одной в строке) примерно раз в секунду:
+JSON-объект отправляется примерно раз в секунду на
+`POST <base>/api/v1/devices/<device>/telemetry` с заголовком
+`X-CV60-Token`:
 
 ```json
 {
@@ -289,6 +292,7 @@ JSON-строки (UTF-8, по одной в строке) примерно ра
 ```text
 GET  <base>/api/v1/devices/<device>/commands/next
 POST <base>/api/v1/devices/<device>/commands/<id>/status
+POST <base>/api/v1/devices/<device>/telemetry
 POST <base>/api/v1/devices/<device>/upload?kind=...&name=...
 ```
 
@@ -360,18 +364,21 @@ java -jar ClientHuawei360\target\ClientHuawei360.jar
 Сервер по умолчанию слушает:
 
 ```text
-8000  HTTP: device API (/api/v1/devices/...) + client API (/api/client/...)
-9000  TCP: video + AAC audio from Android cameras (cv60-stream-v1)
-9001  TCP: telemetry JSON-lines
-8002  HTTP/1.0 raw stream for desktop clients (video.h264 / audio.aac)
-7000  TCP: ScrcpyProxy relay (Android ADB agent <-> Windows client)
+8000  порт управления: HTTP/API/файлы, телеметрия (POST), Scrcpy relay
+9000  видео-порт: video + AAC audio от Android, клиентские потоки и /live
 ```
 
-`--http-port`, `--video-port`, `--telemetry-port`, `--stream-port`,
-`--relay-port`, `--data-dir`, `--no-gui` — параметры запуска. В GUI сервер показывает таблицу
-камер, телеметрию, кнопки фото/записи/тура/списка файлов и список загрузок.
-Android-устройство настраивается на адрес и порты этого сервера (видео 9000,
-телеметрия 9001, команды `http://host:8000`, включая пароль и remote client).
+Наружу открыты только эти два порта. Внутренние HTTP- и relay-обработчики
+слушают loopback-порты `127.0.0.1`, которые ОС назначает автоматически; для
+подключения извне они не используются.
+
+`--http-port` (синоним `--control-port`), `--video-port`, `--data-dir`,
+`--no-gui` — параметры запуска. Старые `--telemetry-port`, `--stream-port`,
+`--relay-port` принимаются для совместимости, но игнорируются. В GUI сервер
+показывает таблицу камер, телеметрию, кнопки фото/записи/тура/списка файлов
+и список загрузок. Android-устройство настраивается на адрес и два порта:
+видео `9000` и управление `http://host:8000` (команды, телеметрия и Scrcpy
+relay), включая пароль и remote client.
 
 Камера считается отключённой, если 15 секунд не приходит ни видео, ни
 телеметрия: сервер закрывает сокеты и удаляет её из списка устройств. Android
@@ -457,7 +464,7 @@ GET  /api/client/devices/<device>/files?token=...
 GET  /api/client/devices/<device>/download?token=...&name=...
 ```
 
-Клиентские потоки на `--stream-port` (например 8002), HTTP/1.0:
+Клиентские потоки на видео-порту (например 9000), HTTP/1.0:
 
 ```text
 /api/client/devices/<device>/stream/video.h264?token=...
@@ -468,10 +475,10 @@ GET  /api/client/devices/<device>/download?token=...&name=...
 имени устройства и паролю):
 
 ```text
-http://device:password@host:8000/live/<device>/stream.flv?audio=1
-http://device:password@host:8000/live/<device>/stream.flv?audio=0
-http://device:password@host:8000/live/<device>/mjpeg
-http://device:password@host:8000/live/<device>/snapshot.jpg
+http://device:password@host:9000/live/<device>/stream.flv?audio=1
+http://device:password@host:9000/live/<device>/stream.flv?audio=0
+http://device:password@host:9000/live/<device>/mjpeg
+http://device:password@host:9000/live/<device>/snapshot.jpg
 ```
 
 `stream.flv?audio=1` отдаёт H.264 + AAC в одном FLV-потоке, `audio=0` — только
@@ -498,8 +505,8 @@ SHA-256. В клиенте кнопка **«Ссылки подключения�
 
 В Android-приложении добавлен Scrcpy-агент (перенесён из ScrcpyProxy):
 
-* настройки: адрес/порт relay, локальный порт adbd (5555), авторазрешение
-  подключений;
+* настройки: Scrcpy relay работает на порту управления (том же, что URL
+  команд), локальный порт adbd (5555), авторазрешение подключений;
 * галочка **«Разрешить удалённое управление устройством через сеть»** при
   включении предлагает включить ADB TCP через root (если доступен) или открыть
   системные настройки «Отладка по Wi‑Fi» / настройки разработчика;
@@ -642,13 +649,15 @@ APK подписывается тестовым ключом `tools/debug.keysto
 * разрешение удалённого управления через сеть (диалог root/настройки ADB);
 * авто-подтверждение USB-доступа через accessibility-службу (включается один
   раз; после перезагрузки запрос HA CAM подтверждается автоматически);
-* адреса/порты видео+звука, телеметрии, базовый URL команд;
-* Scrcpy relay: адрес/порт, локальный порт adbd, авторазрешение подключений.
+* адрес/порт видео+звука и базовый URL управления (HTTP/API, телеметрия,
+  Scrcpy relay);
+* локальный порт adbd, авторазрешение подключений.
 
 Поля внешнего сервера можно оставить пустыми, если клиент выключен. При
-включённом клиенте нужны адреса видео и телеметрии; если базовый URL команд
-пуст, автоматически используется `http://<адрес видео>:8000`, чтобы работали
-проверка пароля и команды клиента.
+включённом клиенте нужны адрес видео и (для отдельного порта управления)
+базовый URL; если URL пуст, автоматически используется
+`http://<адрес видео>:8000`, чтобы работали проверка пароля, команды,
+телеметрия и Scrcpy relay.
 
 ## Устройство проекта
 
@@ -704,7 +713,7 @@ app/src/main/assets/web360/          WebPano360: стартовая страни
 app/src/main/assets/web/             старый веб-просмотрщик (совместимость)
 app/src/main/assets/pannellum/       Pannellum 2.5.6 для старого просмотрщика
 ../WebPano360/                       исходники веб-приложения (копируются в web360)
-../ServerHuawei360/                  GUI-сервер + Scrcpy relay 7000 (Maven)
+../ServerHuawei360/                  GUI-сервер + Scrcpy relay на порту управления (Maven)
 ../ClientHuawei360/                  GUI-клиент + вкладка Scrcpy (Maven, VLCJ/VLC)
 ```
 

@@ -43,7 +43,7 @@ import ru.miacomsoft.cv60.sensors.PoseSnapshot;
  *
  * <ul>
  *   <li>TCP stream (video + audio) on videoHost:videoPort</li>
- *   <li>JSON-lines telemetry on telemetryHost:telemetryPort</li>
+ *   <li>HTTP POST telemetry на порт управления (commandBaseUrl)</li>
  *   <li>HTTP command polling + statuses + uploads on commandBaseUrl</li>
  * </ul>
  *
@@ -71,7 +71,6 @@ public final class RemoteLink implements AacAudioCapture.Sink {
 
     private volatile boolean running;
     private volatile Socket videoSocket;
-    private volatile Socket telemetrySocket;
     private Thread videoThread;
     private Thread telemetryThread;
     private Thread commandThread;
@@ -117,7 +116,6 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         running = false;
         audioCapture.stop();
         closeQuietly(videoSocket);
-        closeQuietly(telemetrySocket);
         Thread current = videoThread;
         if (current != null) {
             current.interrupt();
@@ -302,37 +300,28 @@ public final class RemoteLink implements AacAudioCapture.Sink {
     }
 
     private void telemetryLoop() {
-        String host = settings.telemetryHost.trim();
-        if (host.isEmpty() || settings.telemetryPort <= 0) {
+        String base = baseCommandBase();
+        if (base.isEmpty()) {
+            return;
+        }
+        String url;
+        try {
+            url = joinUrl(base, "/api/v1/devices/" + encodePath(deviceName)
+                    + "/telemetry");
+        } catch (Exception e) {
+            Log.w(TAG, "Telemetry URL error: " + e.getMessage());
             return;
         }
         while (running) {
-            Socket socket = new Socket();
             try {
-                telemetrySocket = socket;
-                socket.connect(new InetSocketAddress(host, settings.telemetryPort),
-                        CONNECT_TIMEOUT_MS);
-                socket.setTcpNoDelay(true);
-                OutputStream output = socket.getOutputStream();
-                while (running) {
-                    byte[] line = (telemetryJson().toString() + "\n")
-                            .getBytes(StandardCharsets.UTF_8);
-                    output.write(line);
-                    output.flush();
-                    sleep(1000);
-                }
+                postJson(url, telemetryJson());
             } catch (Exception e) {
                 if (running) {
-                    Log.w(TAG, "Telemetry link lost: " + e.getMessage());
-                }
-            } finally {
-                closeQuietly(socket);
-                if (telemetrySocket == socket) {
-                    telemetrySocket = null;
+                    Log.w(TAG, "Telemetry POST failed: " + e.getMessage());
                 }
             }
             if (running) {
-                sleep(RECONNECT_DELAY_MS);
+                sleep(1000);
             }
         }
     }

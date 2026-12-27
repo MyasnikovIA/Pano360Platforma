@@ -98,6 +98,8 @@ public class ScrcpyPanel extends JPanel {
     private final AtomicInteger reconnectAttempt = new AtomicInteger(0);
     /** Защита от параллельных connectRelayAndBridge. */
     private final AtomicBoolean connecting = new AtomicBoolean(false);
+    /** Нужно переподключиться к новому адресу relay после текущей попытки. */
+    private final AtomicBoolean endpointUpdatePending = new AtomicBoolean(false);
 
     public ScrcpyPanel(Supplier<String> defaultDevicePassword) {
         this.defaultDevicePassword = defaultDevicePassword;
@@ -186,16 +188,18 @@ public class ScrcpyPanel extends JPanel {
         if (exiting) return;
         if (!connecting.compareAndSet(false, true)) return;
 
-        appendLog("Подключение к relay " + config.getRelayHost() + ":" + config.getRelayPort() + "…");
-        setStatus("Подключение к relay " + config.getRelayHost() + ":" + config.getRelayPort() + "…");
+        final String relayHost = config.getRelayHost();
+        final int relayPort = config.getRelayPort();
+        appendLog("Подключение к relay " + relayHost + ":" + relayPort + "…");
+        setStatus("Подключение к relay " + relayHost + ":" + relayPort + "…");
 
         Thread t = new Thread(() -> {
             RelayClient newRelay = null;
             LocalAdbBridge newBridge = null;
             try {
                 newRelay = new RelayClient(
-                        config.getRelayHost(),
-                        config.getRelayPort(),
+                        relayHost,
+                        relayPort,
                         config.getClientName(),
                         config.getClientPassword(),
                         new RelayListener());
@@ -211,6 +215,10 @@ public class ScrcpyPanel extends JPanel {
                     appendLog("Ошибка подключения к relay: " + e.getMessage());
                     if (finalRelay != null) {
                         try { finalRelay.close(); } catch (RuntimeException ignored) {}
+                    }
+                    if (endpointUpdatePending.getAndSet(false)) {
+                        connectRelayAndBridge(showErrorDialog);
+                        return;
                     }
                     if (showErrorDialog) {
                         JOptionPane.showMessageDialog(this,
@@ -228,6 +236,17 @@ public class ScrcpyPanel extends JPanel {
             LocalAdbBridge finalBridge = newBridge;
             SwingUtilities.invokeLater(() -> {
                 connecting.set(false);
+                if (endpointUpdatePending.getAndSet(false)) {
+                    // Текущая попытка уже к устаревшему адресу — закрываем её
+                    // и сразу подключаемся к новому.
+                    try { finalRelay.close(); } catch (RuntimeException ignored) {}
+                    try { finalBridge.close(); } catch (RuntimeException ignored) {}
+                    closeNetworkQuiet();
+                    reconnectAttempt.set(0);
+                    reconnecting.set(false);
+                    connectRelayAndBridge(showErrorDialog);
+                    return;
+                }
                 reconnectAttempt.set(0);
                 reconnecting.set(false);
 
@@ -323,6 +342,45 @@ public class ScrcpyPanel extends JPanel {
 
     public void rememberDevicePassword(String deviceName, String password) {
         config.rememberDevicePassword(deviceName, password);
+    }
+
+    /**
+     * Обновляет адрес relay из адреса сервера. Relay является частью сервера
+     * и работает на его порту управления, поэтому отдельная настройка
+     * больше не нужна. При изменении текущая сессия переподключается.
+     */
+    public void updateRelayEndpoint(String host, int port) {
+        if (host == null || host.trim().isEmpty() || port <= 0) {
+            return;
+        }
+        final String nextHost = host.trim();
+        SwingUtilities.invokeLater(() -> {
+            if (exiting) {
+                return;
+            }
+            if (nextHost.equals(config.getRelayHost())
+                    && port == config.getRelayPort()) {
+                return;
+            }
+            config.setRelayHost(nextHost);
+            config.setRelayPort(port);
+            config.save();
+            appendLog("Relay-сервер изменён: " + nextHost + ":" + port);
+            if (!config.isConfigured()) {
+                setStatus("Настройки Scrcpy не заполнены.");
+                return;
+            }
+            endpointUpdatePending.set(true);
+            if (connecting.get()) {
+                // Текущая попытка завершится и сама переподключится.
+                return;
+            }
+            endpointUpdatePending.set(false);
+            closeNetwork();
+            reconnectAttempt.set(0);
+            reconnecting.set(false);
+            connectRelayAndBridge(true);
+        });
     }
 
     /**
