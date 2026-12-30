@@ -11,6 +11,7 @@ import android.view.Surface;
 import org.json.JSONObject;
 
 import ru.miacomsoft.cv60.AppSettings;
+import ru.miacomsoft.cv60.ServerRuntime;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -28,7 +29,6 @@ import ru.miacomsoft.cv60.sensors.SensorFusion;
 import ru.miacomsoft.cv60.storage.MediaRepository;
 import ru.miacomsoft.cv60.storage.SafExporter;
 import ru.miacomsoft.cv60.storage.StorageConfig;
-import ru.miacomsoft.cv60.streaming.HttpH264Server;
 import ru.miacomsoft.cv60.tour.TourManager;
 import ru.miacomsoft.cv60.util.NetworkUtils;
 import ru.miacomsoft.cv60.camera.vpai.VpaiCamera;
@@ -62,7 +62,6 @@ public final class CameraSession {
     private volatile int liveHeight;
     private volatile boolean tourActive;
     private volatile boolean liveViewStarted;
-    private volatile RemoteLink remoteLink;
     private volatile SafExporter exporter;
     private PoseSnapshot recordingStartPose;
     private long recordingStartTimeMs;
@@ -203,6 +202,9 @@ public final class CameraSession {
                     cameraKind, liveResolutionSetting);
             liveWidth = CameraResolution.liveWidth(effectiveLiveSetting);
             liveHeight = CameraResolution.liveHeight(effectiveLiveSetting);
+            ServerRuntime serverRuntime = ServerRuntime.get(context);
+            serverRuntime.start();
+            serverPort = serverRuntime.getServerPort();
             notifyMessage("Открытие USB-камеры...");
             state.camera.open(device);
             try {
@@ -227,22 +229,7 @@ public final class CameraSession {
                         + "; используется внутренняя папка приложения");
             }
 
-            if (settings.localServerEnabled) {
-                notifyMessage("Запуск HTTP-сервера...");
-                try {
-                    state.server = new HttpH264Server(repository.getMediaDirectory(),
-                            context.getAssets());
-                    state.server.start();
-                    serverPort = state.server.getPort();
-                } catch (IOException e) {
-                    Log.w(TAG, "HTTP server did not start", e);
-                    notifyMessage("HTTP-сервер не запущен: " + e.getMessage());
-                    state.server = null;
-                    serverPort = -1;
-                }
-            } else {
-                serverPort = -1;
-            }
+            serverPort = serverRuntime.getServerPort();
             tourManager.setMediaBaseUrl("http://" + NetworkUtils.getPrimaryIpv4Address()
                     + ":" + (serverPort > 0 ? serverPort : 8080) + "/files/");
 
@@ -258,12 +245,10 @@ public final class CameraSession {
             liveWidth = state.camera.getLiveWidth();
             liveHeight = state.camera.getLiveHeight();
             CameraResolutionMemory.remember(cameraKind, liveWidth, liveHeight);
+            serverRuntime.setCameraSession(this);
             notifyLiveViewStarted(liveWidth, liveHeight, serverPort, repository.getMediaDirectory());
-            if (settings.remoteClientEnabled) {
-                RemoteLink link = new RemoteLink(context, settings,
-                        repository.getMediaDirectory(), this);
-                remoteLink = link;
-                link.start();
+            RemoteLink link = serverRuntime.getRemoteLink();
+            if (link != null) {
                 notifyMessage("Внешний сервер: видео " + settings.videoHost + ":"
                         + settings.videoPort + " / управление "
                         + settings.commandBaseUrl);
@@ -314,14 +299,8 @@ public final class CameraSession {
         if (info.pps != null) {
             state.pps = info.pps;
         }
-        if (state.server != null) {
-            try {
-                state.server.publishFrame(frame.data, info.idr);
-            } catch (RuntimeException e) {
-                Log.w(TAG, "HTTP publish failed", e);
-            }
-        }
-        RemoteLink link = remoteLink;
+        ServerRuntime.get(context).publishFrame(frame.data, info.idr);
+        RemoteLink link = currentRemoteLink();
         if (link != null) {
             link.onVideoFrame(frame.data, info, state.sps, state.pps);
         }
@@ -355,7 +334,7 @@ public final class CameraSession {
             recordingStartPose = sensorFusion.snapshot();
             recordingStartTimeMs = System.currentTimeMillis();
             notifyRecordingStarted(mp4File);
-            RemoteLink link = remoteLink;
+            RemoteLink link = currentRemoteLink();
             if (link != null) {
                 link.onRecordingStarted(mp4File);
             }
@@ -394,7 +373,7 @@ public final class CameraSession {
                     recordingActive = false;
                     writeVideoMetadata(finalFile);
                     notifyRecordingStopped(finalFile);
-                    RemoteLink link = remoteLink;
+                    RemoteLink link = currentRemoteLink();
                     if (link != null) {
                         link.onRecordingStopped(finalFile);
                     }
@@ -511,7 +490,7 @@ public final class CameraSession {
             Log.w(TAG, "Metadata/tour write failed", e);
             notifyMessage("Снимок сохранён, но метаданные/тур не записаны: " + e.getMessage());
         }
-        RemoteLink link = remoteLink;
+        RemoteLink link = currentRemoteLink();
         if (link != null) {
             link.onPhotoSaved(finalFile);
         }
@@ -553,24 +532,16 @@ public final class CameraSession {
             recordingActive = false;
             writeVideoMetadata(finalFile);
             notifyRecordingStopped(finalFile);
-            RemoteLink link = remoteLink;
+            RemoteLink link = currentRemoteLink();
             if (link != null) {
                 link.onRecordingStopped(finalFile);
             }
         }
         state.recordPending = false;
-        RemoteLink stoppingLink = remoteLink;
-        remoteLink = null;
-        if (stoppingLink != null) {
-            stoppingLink.stop();
-        }
+        ServerRuntime.get(context).clearCameraSession(this);
         if (state.decoder != null) {
             state.decoder.release();
             state.decoder = null;
-        }
-        if (state.server != null) {
-            state.server.close();
-            state.server = null;
         }
         SafExporter activeExporter = exporter;
         exporter = null;
@@ -584,6 +555,10 @@ public final class CameraSession {
         if (liveViewStarted) {
             notifyLiveViewStopped();
         }
+    }
+
+    private RemoteLink currentRemoteLink() {
+        return ServerRuntime.get(context).getRemoteLink();
     }
 
     private void notifyMessage(String message) {
@@ -664,7 +639,6 @@ public final class CameraSession {
 
     private static final class WorkerState {
         CameraDevice camera;
-        HttpH264Server server;
         H264Decoder decoder;
         H264Recorder recorder;
         byte[] sps;

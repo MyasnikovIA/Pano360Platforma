@@ -41,5 +41,9 @@ public final class BootReceiver extends BroadcastReceiver {
         } else {
             context.startService(service);
         }
+        if (settings.localServerEnabled || settings.remoteClientEnabled) {
+            ServerRuntime.get(context).start();
+            FileServerService.ensureStarted(context);
+        }
     }
 }

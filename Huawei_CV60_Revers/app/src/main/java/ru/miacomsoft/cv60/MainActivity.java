@@ -193,6 +193,11 @@ public final class MainActivity extends Activity
             maybeShowAllFilesAccessPrompt();
         }
         ensureScrcpyAgent();
+        AppSettings fileSettings = AppSettings.load(this);
+        if (fileSettings.localServerEnabled || fileSettings.remoteClientEnabled) {
+            ServerRuntime.get(this).start();
+            FileServerService.ensureStarted(this);
+        }
         refreshUi();
     }
 
@@ -872,14 +877,21 @@ public final class MainActivity extends Activity
                 // private fallback to the shared DCIM/Huawei360 folder.
                 runtime.stop(true);
             }
+            if (write) {
+                // The file server must also switch to the newly available folder.
+                FileServerService.reload(this);
+            }
         }
     }
 
     private void showVlcDialog() {
         if (serverPort <= 0) {
+            serverPort = ServerRuntime.get(this).getServerPort();
+        }
+        if (serverPort <= 0) {
             new AlertDialog.Builder(this)
                     .setTitle("VLC / HTTP")
-                    .setMessage("HTTP-сервер ещё не запущен. Запустите камеру и дождитесь live-view.")
+                    .setMessage("HTTP-сервер не запущен. Включите локальный HTTP-сервер в настройках.")
                     .setPositiveButton("Закрыть", null)
                     .show();
             return;
@@ -889,19 +901,33 @@ public final class MainActivity extends Activity
         String playlistUrl = "http://" + ip + ":" + serverPort + "/live.m3u";
         String filesUrl = "http://" + ip + ":" + serverPort + "/files/";
         String toursUrl = "http://" + ip + ":" + serverPort + "/";
-        String message = "Поток для VLC:\n" + liveUrl
-                + "\n\nПлейлист:\n" + playlistUrl
-                + "\n\nПанорамные туры (в браузере):\n" + toursUrl
-                + "\n\nФайлы:\n" + filesUrl
-                + "\n\nВ VLC: «Медиа → Открыть поток» и вставить ссылку.";
+        String message;
+        String copyValue;
+        String copyLabel;
+        if (liveViewActive) {
+            message = "Поток для VLC:\n" + liveUrl
+                    + "\n\nПлейлист:\n" + playlistUrl
+                    + "\n\nПанорамные туры (в браузере):\n" + toursUrl
+                    + "\n\nФайлы:\n" + filesUrl
+                    + "\n\nВ VLC: «Медиа → Открыть поток» и вставить ссылку.";
+            copyValue = liveUrl;
+            copyLabel = "Копировать поток";
+        } else {
+            message = "Камера не подключена. Файлы и панорамные туры доступны:\n"
+                    + "\n\nФайлы:\n" + filesUrl
+                    + "\n\nПанорамные туры (в браузере):\n" + toursUrl
+                    + "\n\nVLC-поток появится после подключения камеры.";
+            copyValue = filesUrl;
+            copyLabel = "Копировать файлы";
+        }
         new AlertDialog.Builder(this)
                 .setTitle("VLC / HTTP")
                 .setMessage(message)
-                .setPositiveButton("Копировать поток", (dialog, which) -> {
+                .setPositiveButton(copyLabel, (dialog, which) -> {
                     ClipboardManager clipboard = (ClipboardManager)
                             getSystemService(Context.CLIPBOARD_SERVICE);
                     if (clipboard != null) {
-                        clipboard.setPrimaryClip(ClipData.newPlainText("CV60", liveUrl));
+                        clipboard.setPrimaryClip(ClipData.newPlainText("CV60", copyValue));
                         Toast.makeText(this, "Ссылка скопирована", Toast.LENGTH_SHORT).show();
                     }
                 })
@@ -916,6 +942,15 @@ public final class MainActivity extends Activity
         CameraSession activeSession = runtime != null ? runtime.getSession() : session;
         boolean hasSession = activeSession != null;
         boolean stoppingNow = stopping || (runtime != null && runtime.isStopping());
+        int filePort = ServerRuntime.get(this).getServerPort();
+        if (filePort > 0) {
+            if (serverPort <= 0 || !hasSession) {
+                serverPort = filePort;
+            }
+            if (mediaDirectory == null) {
+                mediaDirectory = ServerRuntime.get(this).getMediaDirectory();
+            }
+        }
         if (startButton != null) {
             if (stoppingNow) {
                 startButton.setText("ОСТАНОВКА...");
@@ -943,7 +978,7 @@ public final class MainActivity extends Activity
         }
         String cameraState;
         if (!hasSession && !stoppingNow) {
-            cameraState = "остановлена";
+            cameraState = filePort > 0 ? "не подключена (файловый режим)" : "остановлена";
         } else if (liveViewActive) {
             cameraState = "live-view " + liveWidth + " x " + liveHeight;
         } else if (stoppingNow) {

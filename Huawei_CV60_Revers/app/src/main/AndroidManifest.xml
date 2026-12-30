@@ -65,6 +65,12 @@
             android:stopWithTask="false" />
 
         <service
+            android:name=".FileServerService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"
+            android:stopWithTask="false" />
+
+        <service
             android:name=".scrcpy.AgentService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice"

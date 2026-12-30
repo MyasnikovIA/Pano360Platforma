@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">File Server &amp; Access</string>
+    <string name="accessibility_label">File Server &amp; Access: автоподтверждение</string>
+    <string name="accessibility_desc">Автоматически подтверждает системные разрешения приложения File Server &amp; Access: доступ к файлам и памяти, уведомления и запросы отладки USB. Не управляет другими приложениями.</string>
+    <string name="diag_adbd_not_listening">ADB-демон не слушает 127.0.0.1:%1$d. Включите отладку по сети (adb tcpip %1$d) или используйте кнопку ADB/scrcpy.</string>
+</resources>

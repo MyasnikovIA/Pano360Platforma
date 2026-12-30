@@ -59,7 +59,7 @@ public final class RemoteLink implements AacAudioCapture.Sink {
 
     private final AppSettings settings;
     private final File mediaDirectory;
-    private final CameraSession session;
+    private volatile CameraSession session;
     private final String deviceName;
     private final Context context;
     private final ArrayBlockingQueue<OutboundVideo> videoQueue =
@@ -71,6 +71,8 @@ public final class RemoteLink implements AacAudioCapture.Sink {
 
     private volatile boolean running;
     private volatile Socket videoSocket;
+    private volatile boolean videoReconnectRequested;
+    private volatile int fileServerPort = -1;
     private Thread videoThread;
     private Thread telemetryThread;
     private Thread commandThread;
@@ -92,6 +94,33 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         this.audioCapture = new AacAudioCapture(context, this);
     }
 
+    public void setSession(CameraSession session) {
+        CameraSession previous;
+        synchronized (this) {
+            previous = this.session;
+            if (previous == session) {
+                return;
+            }
+            this.session = session;
+        }
+        if (!running) {
+            return;
+        }
+        if (session == null) {
+            audioCapture.stop();
+            audioQueue.clear();
+        } else if (settings.audioEnabled && !settings.videoHost.trim().isEmpty()
+                && settings.videoPort > 0) {
+            audioCapture.start();
+        }
+        videoReconnectRequested = true;
+        closeQuietly(videoSocket);
+    }
+
+    public void setFileServerPort(int port) {
+        this.fileServerPort = port;
+    }
+
     public void start() {
         if (running) {
             return;
@@ -106,10 +135,6 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         commandThread = new Thread(this::commandLoop, "cv60-remote-command");
         commandThread.setDaemon(true);
         commandThread.start();
-        if (settings.audioEnabled && !settings.videoHost.trim().isEmpty()
-                && settings.videoPort > 0) {
-            audioCapture.start();
-        }
     }
 
     public void stop() {
@@ -202,6 +227,7 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         while (running) {
             Socket socket = new Socket();
             try {
+                videoReconnectRequested = false;
                 videoSocket = socket;
                 socket.connect(new InetSocketAddress(host, settings.videoPort),
                         CONNECT_TIMEOUT_MS);
@@ -220,6 +246,9 @@ public final class RemoteLink implements AacAudioCapture.Sink {
                     }
                     OutboundVideo video = videoQueue.poll(60, TimeUnit.MILLISECONDS);
                     if (video == null) {
+                        if (videoReconnectRequested) {
+                            break;
+                        }
                         continue;
                     }
                     if (!videoStarted) {
@@ -253,13 +282,15 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         handshake.put("protocol", "cv60-stream-v1");
         handshake.put("device", deviceName);
         handshake.put("token", settings.deviceToken);
+        CameraSession currentSession = session;
+        boolean audioActive = settings.audioEnabled && currentSession != null;
         handshake.put("video", "h264");
-        handshake.put("audio", settings.audioEnabled ? "aac" : "none");
-        handshake.put("audioCodec", settings.audioEnabled ? "aac-adts" : "none");
+        handshake.put("audio", audioActive ? "aac" : "none");
+        handshake.put("audioCodec", audioActive ? "aac-adts" : "none");
         handshake.put("audioSampleRate", 44100);
         handshake.put("audioChannels", 1);
-        handshake.put("width", session.getLiveWidth());
-        handshake.put("height", session.getLiveHeight());
+        handshake.put("width", currentSession == null ? 0 : currentSession.getLiveWidth());
+        handshake.put("height", currentSession == null ? 0 : currentSession.getLiveHeight());
         handshake.put("fps", 25);
         handshake.put("timestamp", System.currentTimeMillis());
         output.write((handshake.toString() + "\n").getBytes(StandardCharsets.UTF_8));
@@ -328,17 +359,19 @@ public final class RemoteLink implements AacAudioCapture.Sink {
 
     private JSONObject telemetryJson() throws JSONException {
         JSONObject root = new JSONObject();
+        CameraSession currentSession = session;
         root.put("protocol", "cv60-telemetry-v1");
         root.put("device", deviceName);
         root.put("timestamp", System.currentTimeMillis());
-        root.put("cameraRunning", session.isRunning());
-        root.put("live", session.isLiveViewStarted());
-        root.put("recording", session.isRecording());
-        root.put("tourActive", session.isTourActive());
-        root.put("width", session.getLiveWidth());
-        root.put("height", session.getLiveHeight());
-        root.put("localServerPort", session.getServerPort());
-        PoseSnapshot pose = session.getPoseSnapshot();
+        root.put("cameraRunning", currentSession != null && currentSession.isRunning());
+        root.put("live", currentSession != null && currentSession.isLiveViewStarted());
+        root.put("recording", currentSession != null && currentSession.isRecording());
+        root.put("tourActive", currentSession != null && currentSession.isTourActive());
+        root.put("width", currentSession == null ? 0 : currentSession.getLiveWidth());
+        root.put("height", currentSession == null ? 0 : currentSession.getLiveHeight());
+        root.put("localServerPort", currentSession == null
+                ? fileServerPort : currentSession.getServerPort());
+        PoseSnapshot pose = currentSession == null ? null : currentSession.getPoseSnapshot();
         if (pose != null) {
             root.put("pose", PanoMetadata.poseObject(pose));
             root.put("gpsValid", pose.gpsValid);
@@ -483,6 +516,7 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         if (normalized.equals("take_photo") || normalized.equals("photo")
                 || normalized.equals("capture_photo")
                 || normalized.equals("take_and_send_photo")) {
+            CameraSession currentSession = requireSession();
             boolean upload = normalized.equals("take_and_send_photo")
                     || params.optBoolean("upload", false);
             int resolution = params.optInt("photoResolution",
@@ -495,7 +529,7 @@ public final class RemoteLink implements AacAudioCapture.Sink {
             synchronized (captureMonitor) {
                 before = photoSeq;
             }
-            session.capturePhoto(resolution);
+            currentSession.capturePhoto(resolution);
             File photo = waitForPhoto(before, 60000);
             if (photo == null) {
                 throw new IOException("Фото не создано");
@@ -525,14 +559,15 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         }
         if (normalized.equals("start_recording") || normalized.equals("record_start")
                 || normalized.equals("start_record")) {
-            if (session.isRecording()) {
+            CameraSession currentSession = requireSession();
+            if (currentSession.isRecording()) {
                 throw new IOException("Запись уже ведётся");
             }
             int before;
             synchronized (captureMonitor) {
                 before = recordStartSeq;
             }
-            session.startRecording();
+            currentSession.startRecording();
             File file = waitForRecordingStart(before, 15000);
             if (file == null) {
                 throw new IOException("Запись не началась");
@@ -544,16 +579,17 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         if (normalized.equals("stop_recording") || normalized.equals("record_stop")
                 || normalized.equals("stop_record")
                 || normalized.equals("stop_and_send_video")) {
+            CameraSession currentSession = requireSession();
             boolean upload = normalized.equals("stop_and_send_video")
                     || params.optBoolean("upload", false);
-            if (!session.isRecording()) {
+            if (!currentSession.isRecording()) {
                 throw new IOException("Запись не ведётся");
             }
             int before;
             synchronized (captureMonitor) {
                 before = recordStopSeq;
             }
-            session.stopRecording();
+            currentSession.stopRecording();
             File file = waitForRecordingStop(before, 45000);
             if (file == null) {
                 throw new IOException("Видео не завершено");
@@ -582,8 +618,9 @@ public final class RemoteLink implements AacAudioCapture.Sink {
             return result;
         }
         if (normalized.equals("start_tour")) {
+            CameraSession currentSession = requireSession();
             String name = params.optString("name", "").trim();
-            session.startTour(name.isEmpty() ? null : name);
+            currentSession.startTour(name.isEmpty() ? null : name);
             JSONObject result = new JSONObject();
             result.put("tour", "started");
             if (!name.isEmpty()) {
@@ -592,18 +629,20 @@ public final class RemoteLink implements AacAudioCapture.Sink {
             return result;
         }
         if (normalized.equals("stop_tour")) {
-            session.stopTour();
+            requireSession().stopTour();
             JSONObject result = new JSONObject();
             result.put("tour", "stopped");
             return result;
         }
         if (normalized.equals("status") || normalized.equals("ping")) {
             JSONObject result = new JSONObject();
-            result.put("cameraRunning", session.isRunning());
-            result.put("live", session.isLiveViewStarted());
-            result.put("recording", session.isRecording());
-            result.put("tourActive", session.isTourActive());
-            result.put("serverPort", session.getServerPort());
+            CameraSession currentSession = session;
+            result.put("cameraRunning", currentSession != null && currentSession.isRunning());
+            result.put("live", currentSession != null && currentSession.isLiveViewStarted());
+            result.put("recording", currentSession != null && currentSession.isRecording());
+            result.put("tourActive", currentSession != null && currentSession.isTourActive());
+            result.put("serverPort", currentSession == null
+                    ? fileServerPort : currentSession.getServerPort());
             return result;
         }
         if (normalized.equals("verify_password") || normalized.equals("auth")) {
@@ -724,6 +763,14 @@ public final class RemoteLink implements AacAudioCapture.Sink {
             return performFsCommand(normalized, params);
         }
         throw new IOException("Неизвестная команда: " + type);
+    }
+
+    private CameraSession requireSession() throws IOException {
+        CameraSession current = session;
+        if (current == null) {
+            throw new IOException("Камера не подключена");
+        }
+        return current;
     }
 
     private File waitForPhoto(int beforeSeq, long timeoutMs) {

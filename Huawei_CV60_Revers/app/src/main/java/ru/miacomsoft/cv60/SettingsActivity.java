@@ -334,6 +334,7 @@ public final class SettingsActivity extends android.app.Activity {
         // foreground session so the returning MainActivity creates a fresh one
         // with the new values (including the external server and tour settings).
         CameraRuntime.get(this).stop(true);
+        FileServerService.reload(this);
         toast("Настройки сохранены. Камера перезапускается.");
         setResult(RESULT_OK);
         finish();
